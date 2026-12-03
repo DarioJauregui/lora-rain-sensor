@@ -6,7 +6,7 @@ RainFrame delayed{};
 #define NODE_COMMON(isTx) \
  struct Preferences:MemoryPreferences{Preferences():MemoryPreferences(isTx?"TX":"RX"){} }; \
  bool coreProfileMigrated=false,corePrototype=true,coreDisplayEnabled=true,coreMaintenance=false,corePaired=true,coreRadioReady=true; \
- uint32_t coreTxCount=0,coreTxErrors=0;uint64_t coreLastSentMs=0;Device ESP;Radio radio; \
+ uint32_t coreTxCount=0,coreTxErrors=0,coreAuthErrors=0;uint64_t coreLastSentMs=0;Device ESP;Radio radio; \
  String coreRole=isTx?"TX":"RX",coreApSsid=isTx?"test-TX":"test-RX"; \
  RainFrame coreManagementReply{};bool coreManagementReplyPending=false; \
  std::vector<std::string> events; \

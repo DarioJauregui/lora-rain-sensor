@@ -80,7 +80,7 @@ void configureRoleRoutes(){
 uint32_t configWord(){return (controlArmed?1:0)|(pulse.policy<<1)|(lossPolicy<<3)|64|128|(control.follow?1024:0);}
 String getStatusJson(){
   ControlGuard lock;
-  return "{\"state_valid\":"+String(haveState?"true":"false")+",\"role\":\"RX\",\"version\":\""+String(FW_VERSION)+"\",\"wet\":"+String(lastRain?"true":"false")+
+  return "{\"boot_id\":"+String(ownBoot)+",\"state_valid\":"+String(haveState?"true":"false")+",\"role\":\"RX\",\"version\":\""+String(FW_VERSION)+"\",\"wet\":"+String(lastRain?"true":"false")+
     ",\"simulated\":"+String(simulated?"true":"false")+",\"wet_state_age_ms\":\""+u64(wetStateSinceMs?uptimeMs()-wetStateSinceMs:0)+"\""+
     ",\"relay_state_age_ms\":\""+u64(relayStateSinceMs?uptimeMs()-relayStateSinceMs:0)+"\""+",\"relay_pin\":"+String(relayPin)+",\"ao\":"+String(lastAO)+",\"battery_mv\":"+String(lastBatteryMv)+
     ",\"link_ok\":"+String(rxLinkOk()?"true":"false")+",\"comms_lost\":"+String(commsLost?"true":"false")+",\"peer_heartbeat_ms\":"+String(peerHeartbeatMs)+",\"ack_age_ms\":"+(haveState?u64(uptimeMs()-lastFresh):String("null"))+
@@ -120,7 +120,8 @@ void sendAck(uint32_t seq,bool config=false,bool rejected=false){
 }
 void processReceived(){
   if(!rxInterrupt)return;rxInterrupt=false;RainFrame f{};
-  if(!readFrame(f)){++authRejects;radio.startReceive();return;}
+  uint32_t authBefore=coreAuthErrors;
+  if(!readFrame(f)){if(coreAuthErrors!=authBefore)++authRejects;recordEvent(coreAuthErrors!=authBefore?"authentication_error":"radio_frame_error");radio.startReceive();return;}
   if(managementProcess(f)){radio.startReceive();return;}
   if(f.sender!=TX_ID){radio.startReceive();return;}
   if(f.type==FRAME_HELLO&&f.session){

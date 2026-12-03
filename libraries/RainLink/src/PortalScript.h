@@ -15,6 +15,7 @@ async function post(path,body={},responseStatus=()=>{}){
   let r=await fetch(path,{method:'POST',body:data});let message=await r.text();
   if(!r.ok)throw Error(message);responseStatus(r.status||200);return message;
 }
+let lastBoot=null;
 let initial=false,lastStatus=null,remoteReadRequested=false;
 const main=document.querySelector('main'),connectedRole=main.dataset.role;
 let selectedRole=connectedRole;
@@ -151,6 +152,10 @@ function telemetry(d){
   }));
 }
 function paint(d){
+  if(d.boot_id!==undefined){
+    if(lastBoot!==null&&lastBoot!==d.boot_id){for(const a of pendingActions.values())a.node.textContent='Reinicio del dispositivo · consulta el estado';pendingActions.clear();}
+    lastBoot=d.boot_id;
+  }
   lastStatus=d;
   const local=selectedRole===connectedRole,viewTx=selectedRole==='TX',hostTx=connectedRole==='TX';
   const age=d.ack_age_ms,fresh=d.link_ok===true;
@@ -176,6 +181,10 @@ function paint(d){
   $('snr').textContent=known&&age!==null?'SNR '+snr+' dB':'Sin datos nuevos';
   if($('contactInfo'))$('contactInfo').textContent=viewTx?(hostTx?'Lecturas del sensor local':'Última lectura del emisor comunicada por LoRa'):'Contacto '+(d.contact_nc?'NC':'NO')+' · '+(local?'Estado calculado local':'Última orden conocida')+' · Control '+(d.rx_armed?'habilitado':'deshabilitado')+' · sin realimentación física';
   $('radioNote').textContent=BigInt(d.duty_wait_ms||0)>0?'Espera por presupuesto de emisión: '+Math.ceil(Number(d.duty_wait_ms)/1000)+' s. Los eventos pendientes se conservan.':'Últimas mediciones reales · SF'+d.sf+' · '+d.frequency_mhz+' MHz · '+d.airtime_ms+' ms por trama.';
+  if(d.radio_ready===false)$('radioNote').textContent='Error del SX1262 · recuperación automática del controlador';
+  else if(d.paired===false)$('radioNote').textContent='Falta configurar la clave LoRa común en este equipo';
+  else if(!fresh&&d.radio_auth_errors>0)$('radioNote').textContent='Tramas rechazadas por autenticación · compara las huellas de clave de ambos equipos';
+  else if(!fresh&&d.radio_protocol_errors>0)$('radioNote').textContent='Tramas con formato o versión incompatible · comprueba la actualización de ambas placas';
   if($('viewStateTitle'))$('viewStateTitle').textContent=viewTx?'Estado del emisor':'Estado del relé';
   if($('viewState'))$('viewState').textContent=known?(viewTx?(wet?'MOJADO':'SECO'):(d.rx_active?'Rel ON':'Rel OFF')):'Sin datos';
   if($('viewStateAge'))$('viewStateAge').textContent=known?(local?'En este estado desde hace ':'Cambio observado hace ')+timeSince(elapsed):'Sin observaciones';
@@ -250,7 +259,7 @@ const pendingActions=new Map();
 function actionFeedback(control){
   if(!control.parentNode)return $('notice');
   let node=control._feedback;
-  if(!node){node=document.createElement('span');node.className='action-feedback';node.setAttribute('role','status');control.parentNode.append(node);control._feedback=node;}
+  if(!node){node=document.createElement('span');node.className='action-feedback';node.setAttribute('role','status');const group=document.createElement('span');group.className='action-control';control.parentNode.insertBefore(group,control);group.append(control,node);control._feedback=node;}
   return node;
 }
 function updateActionFeedback(d){
@@ -271,7 +280,7 @@ async function execute(control,path,body){
   }catch(e){node.textContent='Fallida · '+e.message;}
 }
 document.querySelectorAll('form[data-save]').forEach(form=>form.addEventListener('submit',async e=>{
-  e.preventDefault();const button=form.querySelector('button');button.disabled=true;
+  e.preventDefault();const button=form.querySelector('button[type=submit],button:not([type])');button.disabled=true;
   try{const path=form.getAttribute('action');
     if(['/logs/prepare','/record/prepare'].includes(path)&&!confirm('¿Inicializar almacenamiento? Se borran los registros y grabaciones de LittleFS.'))return;
     const body=new URLSearchParams(new FormData(form));body.set('confirm','1');
@@ -321,7 +330,7 @@ function updateSettingsVisibility(){
   const local=selectedRole===connectedRole;
   for(const [id,isLocal] of configItems){
     const element=$(id);if(element&&element.parentNode===$('settingsBody')){
-      element.hidden=isLocal!==local;
+      element.hidden=isLocal!==local||(id==='remoteSensor'&&selectedRole!=='TX');
     }
   }
 }

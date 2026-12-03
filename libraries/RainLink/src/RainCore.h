@@ -98,10 +98,10 @@ void coreLogEvent(const char *event,int32_t value=0){
   if(!f){coreLogError="No se pudo abrir el registro";++coreLogFailures;return;}
   if(f.size()+row.length()>CORE_LOG_SEGMENT_LIMIT){
     f.close();const uint8_t next=coreLogSlot^1;
-    if(LittleFS.exists(coreLogPath(next))&&!LittleFS.remove(coreLogPath(next)))return;
-    Preferences p;if(!p.begin("rainlog",false))return;
-    const bool stored=p.putUChar("slot",next)==1;p.end();if(!stored)return;
-    coreLogSlot=next;f=LittleFS.open(coreLogPath(coreLogSlot),"w");if(!f)return;
+    if(LittleFS.exists(coreLogPath(next))&&!LittleFS.remove(coreLogPath(next))){coreLogError="No se pudo rotar el registro";++coreLogFailures;return;}
+    Preferences p;if(!p.begin("rainlog",false)){coreLogError="NVS no disponible para rotacion";++coreLogFailures;return;}
+    const bool stored=p.putUChar("slot",next)==1;p.end();if(!stored){coreLogError="No se pudo guardar la rotacion";++coreLogFailures;return;}
+    coreLogSlot=next;f=LittleFS.open(coreLogPath(coreLogSlot),"w");if(!f){coreLogError="No se pudo crear el segmento";++coreLogFailures;return;}
   }
   if(f.print(row)!=row.length()){coreLogError="Error de escritura LittleFS";++coreLogFailures;}f.close();
 }

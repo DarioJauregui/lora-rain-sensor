@@ -256,7 +256,7 @@ void configureRoleRoutes() {
   });
 }
 String getStatusJson() {
-  String s="{\"role\":\"TX\",\"version\":\""+String(FW_VERSION)+"\",\"wet\":"+String(wetNow()?"true":"false")+
+  String s="{\"boot_id\":"+String(senderBoot)+",\"role\":\"TX\",\"version\":\""+String(FW_VERSION)+"\",\"wet\":"+String(wetNow()?"true":"false")+
     ",\"simulated\":"+String(sensorInput.manual?"true":"false")+",\"sensor_mode\":\""+String(sensorInput.manual?"manual":"physical")+"\""+
     ",\"state_age_ms\":\""+u64(sensorStateSinceMs?uptimeMs()-sensorStateSinceMs:0)+"\""+
     ",\"manual_pending\":"+String(sensorInput.pending?"true":"false")+",\"manual_feedback\":\""+manualFeedback+"\""+
@@ -287,7 +287,8 @@ String getStatusJson() {
 }
 void processReceived() {
   if(!rxInterrupt)return;rxInterrupt=false;RainFrame f{};
-  if(!readFrame(f)){++authRejects;radio.startReceive();recordEvent("invalid_frame");return;}
+  uint32_t authBefore=coreAuthErrors;
+  if(!readFrame(f)){if(coreAuthErrors!=authBefore)++authRejects;radio.startReceive();recordEvent(coreAuthErrors!=authBefore?"authentication_error":"radio_frame_error");return;}
   if(managementProcess(f)){radio.startReceive();return;}
   if(f.sender!=RX_ID){radio.startReceive();return;}
   if(f.type==FRAME_RESYNC&&pending&&f.ackSeq==pendingFrame.seq&&f.echo==senderBoot){
