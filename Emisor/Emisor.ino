@@ -150,12 +150,12 @@ bool saveSensorMode(){
 }
 // Shared by the local web portal and encrypted RX -> TX LoRa commands.
 bool applyManualSelection(uint8_t command) {
-  if(pending&&stateQueue.count==16){manualFeedback="Cola llena; espera la confirmacion";return false;}
+  if(pending&&stateQueue.count==16){manualFeedback="Cola llena; espera la confirmacion";mgRejectReason=manualFeedback;return false;}
   const bool previous=wetNow();
   rain::SensorInput before=sensorInput;
   if(corePrototype&&(command==rain::MANUAL_WET||command==rain::MANUAL_DRY)&&!sensorInput.manual)sensorInput.select(rain::MANUAL,true,detector.wet);
-  if(!sensorInput.select(command,corePrototype,detector.wet))return false;
-  if(!saveSensorMode()){sensorInput=before;manualFeedback="Error al guardar el modo del sensor";return false;}
+  if(!sensorInput.select(command,corePrototype,detector.wet)){mgRejectReason="Requiere modo Prototipo en el emisor";return false;}
+  if(!saveSensorMode()){sensorInput=before;manualFeedback="Error al guardar el modo del sensor";mgRejectReason=manualFeedback;return false;}
   if(command==rain::PHYSICAL) {
     // Start a fresh physical decision; a manual episode must not retain old hysteresis.
     detector={};updateSensor(true,false);
@@ -225,8 +225,9 @@ void configureRoleRoutes() {
   web.on("/receiver",HTTP_POST,[](){
     if(!corePostAllowed())return;uint64_t enabled,follow,policy,loss,seconds,duration;
     if(!readUnsigned("armed",enabled)||!readUnsigned("follow",follow)||!readUnsigned("policy",policy)||!readUnsigned("loss",loss)||!readUnsigned("loss_seconds",seconds)||!readDuration(duration)||enabled>1||follow>1||policy>2||loss>2||seconds<1||seconds>UINT32_MAX/1000){web.send(400,"text/plain","Configuracion invalida");return;}
-    requestedConfig=enabled|(policy<<1)|(loss<<3)|64|128|(follow<<10);requestedPulseMs=duration;requestedLossSeconds=seconds;
-    configPending=true;commandResult="Pendiente de ACK del receptor";web.send(202,"text/plain",commandResult);
+    uint32_t config=enabled|(policy<<1)|(loss<<3)|64|128|(follow<<10);
+    if(!managementQueueReceiver(config,duration,seconds*1000)){web.send(409,"text/plain","Hay otra operacion de administracion pendiente");return;}
+    configPending=true;commandResult="Pendiente de confirmacion del receptor";web.send(202,"text/plain",commandResult);
   });
   web.on("/relay-test",HTTP_POST,[](){if(!corePostAllowed())return;String value=web.arg("value");
     if(value!="on"&&value!="off"){web.send(400,"text/plain","Orden invalida");return;}
@@ -332,11 +333,6 @@ void serviceRadio() {
     int16_t rc=transmitFrame(f,onRadioReceive);recordEvent(rc==RADIOLIB_ERR_NONE?"hello":"hello_error");
     nextSend=now+helloBackoff;helloBackoff=corePrototype?2000:constrain(helloBackoff*2,2000UL,30000UL);return;
   }
-  if(!pending&&(configPending||resetPending)){
-    pendingFrame=newFrame(FRAME_CONFIG,TX_ID,senderBoot,++txSequence,sessionId);
-    pendingFrame.config=requestedConfig;pendingFrame.pulseMs=requestedPulseMs;pendingFrame.echo=(uint64_t)requestedLossSeconds*1000;
-    pendingFrame.flags=resetPending?1:0;pending=true;attempts=0;
-  }
   if(!pending&&now-lastTx>=(uint64_t)heartbeatMs)queueState();
   if(!pending)return;
   if(attempts>=5){
@@ -351,7 +347,7 @@ void serviceRadio() {
   if(rc==RADIOLIB_ERR_NONE){awaitingAck=true;ackStart=uptimeMs();}else nextSend=now+400;
 }
 void setup() {
-  Serial.begin(115200);coreRole="TX";coreLoadDevice();loadSettings();coreInitDisplay();managementOnRx=onRadioReceive;managementApplyTest=applyManualSelection;
+  Serial.begin(115200);coreRole="TX";coreLoadDevice();loadSettings();coreInitDisplay();managementOnRx=onRadioReceive;managementApplyTest=applyManualSelection;managementReceiverResult=receiverConfigResult;
   pinMode(PIN_RAIN_AO,INPUT);pinMode(PIN_RAIN_DO,INPUT_PULLUP);analogReadResolution(12);analogSetPinAttenuation(PIN_RAIN_AO,ADC_11db);
   auto cause=esp_sleep_get_wakeup_cause();resumed=savedSignature==RTC_SIGNATURE&&(cause==ESP_SLEEP_WAKEUP_TIMER||cause==ESP_SLEEP_WAKEUP_EXT1);
   senderBoot=resumed?savedBoot:esp_random();txSequence=resumed?savedSeq:0;sessionId=resumed?savedSession:0;
@@ -401,6 +397,7 @@ void loop() {
   delay(1);
 }
 
+void receiverConfigResult(bool success,const String &message){configPending=false;commandResult=success?String("Confirmada"):message;recordEvent(success?"receiver_config_confirmed":"receiver_command_failed");}
 uint32_t managementSensorRevision(){return sensorInput.revision;}
 uint64_t managementSession(){return sessionId;}
 void managementRxAction(){queueState();}

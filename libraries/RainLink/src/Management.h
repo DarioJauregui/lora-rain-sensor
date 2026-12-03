@@ -23,6 +23,10 @@ uint64_t managementSession();
 void managementRxAction();
 bool (*managementApplyTest)(uint8_t)=nullptr;
 bool (*managementRelayTest)(bool)=nullptr; // Optional TX-only manual sensor command
+bool (*managementReceiverConfig)(uint32_t,uint64_t,uint64_t)=nullptr;
+void (*managementReceiverResult)(bool,const String&)=nullptr;
+String mgRejectReason="Operacion no admitida";
+uint8_t mgKind=0;
 bool managementCanSend();
 void (*managementOnRx)()=nullptr;
 uint32_t managementOwnBoot=0;
@@ -78,7 +82,15 @@ bool managementQueue(const ManagementData &data){
   mgPending=newFrame(7,localId(),managementOwnBoot,++mgSequence,0);
   if(!mgSequence){mgState="Contador agotado; reiniciar";return false;}mgPending.event=mgSequence;
   memcpy(mgPending.payload,&data,sizeof(data)); // RAM only; encrypted once a session is available.
-  mgWaiting=true;mgAttempts=0;mgNext=0;mgQueuedAt=uptimeMs();mgState="Pendiente de envio";return true;
+  mgKind=data.kind;mgWaiting=true;mgAttempts=0;mgNext=0;mgQueuedAt=uptimeMs();mgState="Pendiente de envio";return true;
+}
+bool managementQueueReceiver(uint32_t config,uint64_t duration,uint64_t timeout){
+  ManagementData d{};d.kind=6;memcpy(d.bytes,&config,4);memcpy(d.bytes+4,&duration,8);memcpy(d.bytes+12,&timeout,8);return managementQueue(d);
+}
+void managementComplete(bool success,const String &message){
+  mgWaiting=false;mgState=message;
+  if(mgKind==6&&managementReceiverResult)managementReceiverResult(success,message);
+  memset(&mgPending,0,sizeof(mgPending));
 }
 void managementSnapshot(ManagementData &d){
   auto op=getOperational();memset(d.bytes,0,sizeof(d.bytes));memcpy(d.bytes,&op,sizeof(op));
@@ -102,23 +114,26 @@ bool managementProcess(const RainFrame &f){
   ManagementData d{};if(!mgOpen(f,d))return true;
   if(f.type==8){
     if(!mgWaiting||f.event!=mgPending.event)return true;
-    mgState=d.result?"Aplicada":"Rechazada";mgWaiting=false;mgLastReply=uptimeMs();
+    mgLastReply=uptimeMs();
+    char failure[99]{};if(!d.result)memcpy(failure,d.bytes,98);
+    managementComplete(d.result==1,d.result==1?String("Aplicada"):String("Fallida: ")+(failure[0]?failure:"Rechazada por el remoto"));
     if((d.kind==0||d.kind==1||d.kind==4||d.kind==5)&&d.result){memcpy(&mgPeer,d.bytes,sizeof(mgPeer));mgPeerKnown=true;char ssid[33]{};memcpy(ssid,d.bytes+sizeof(mgPeer),32);mgPeerSsid=ssid;memcpy(&mgPeerRevision,d.bytes+sizeof(mgPeer)+33,sizeof(mgPeerRevision));}
     if(d.kind==2&&d.result){char name[33]{};memcpy(name,d.bytes,32);mgPeerSsid=name;}
-    if(d.kind==5&&d.result&&coreRole=="TX")managementRxAction();
+    if((d.kind==5||d.kind==6)&&d.result&&coreRole=="TX")managementRxAction();
     memset(&mgPending,0,sizeof(mgPending));return true;
   }
-  bool ok=false;
+  bool ok=false;mgRejectReason="Operacion no admitida en este modo";
   if(!coreMaintenance){
     if(d.kind==0){managementSnapshot(d);ok=true;}
     if(d.kind==1){Operational op;memcpy(&op,d.bytes,sizeof(op));ok=applyOperational(op);}
     if(d.kind==2){char ssid[33]{},pass[64]{};memcpy(ssid,d.bytes,33);memcpy(pass,d.bytes+33,64);
       ok=saveAccess(ssid,pass);memset(pass,0,sizeof(pass));memset(d.bytes,0,sizeof(d.bytes));memcpy(d.bytes,ssid,32);}
     if(d.kind==3){managementRxAction();ok=true;memset(d.bytes,0,sizeof(d.bytes));}
+    if(d.kind==6){uint32_t config;uint64_t duration,timeout;memcpy(&config,d.bytes,4);memcpy(&duration,d.bytes+4,8);memcpy(&timeout,d.bytes+12,8);ok=managementReceiverConfig&&managementReceiverConfig(config,duration,timeout);}
     if(d.kind==5){ok=managementRelayTest&&managementRelayTest(d.bytes[0]!=0);memset(d.bytes,0,sizeof(d.bytes));}
     if(d.kind==4){ok=managementApplyTest&&managementApplyTest(d.bytes[0]);memset(d.bytes,0,sizeof(d.bytes));}
   }
-  if(!ok)memset(d.bytes,0,sizeof(d.bytes));
+  if(!ok){memset(d.bytes,0,sizeof(d.bytes));memcpy(d.bytes,mgRejectReason.c_str(),min((size_t)97,mgRejectReason.length()));}
   if(ok&&(d.kind==1||d.kind==4||d.kind==5))managementSnapshot(d);
   if(ok&&d.kind)recordEvent("remote_change_applied");
   d.result=ok;mgCached=newFrame(8,localId(),managementOwnBoot,++mgSequence,session);mgCached.event=f.event;
@@ -131,27 +146,25 @@ void managementTick(){
   if(!mgWaiting)return;
   uint64_t session=managementSession(),now=uptimeMs();
   if(mgQueuedAt&&now-mgQueuedAt>60000ULL){
-    mgWaiting=false;mgState="Sin confirmacion: operacion expirada";
-    memset(&mgPending,0,sizeof(mgPending));coreLogEvent("management_expired");return;
+    managementComplete(false,"Sin confirmacion: operacion expirada");coreLogEvent("management_expired");return;
   }
   if(!session){
-    if(mgAttempts){mgWaiting=false;mgState="Sin confirmacion: sesion perdida";
-      memset(&mgPending,0,sizeof(mgPending));coreLogEvent("management_session_lost");return;}
+    if(mgAttempts){managementComplete(false,"Sin confirmacion: sesion perdida");coreLogEvent("management_session_lost");return;}
     mgState="Esperando dispositivo";return;
   }
   if(now<mgNext||!managementCanSend()||now-coreLastSentMs<250)return;
   coreServiceManagementReply(managementOnRx);if(coreManagementReplyPending)return;
   if(coreRole=="RX"&&mgPeerAsleep&&(!mgLastSeen||now-mgLastSeen>2000)){mgState="Esperando dispositivo";return;}
-  if(mgAttempts>=3){mgWaiting=false;mgState="Sin confirmacion";memset(&mgPending,0,sizeof(mgPending));coreLogEvent("management_unconfirmed");return;}
+  if(mgAttempts>=3){managementComplete(false,"Sin confirmacion: tres intentos sin respuesta");coreLogEvent("management_unconfirmed");return;}
   if(!mgAttempts){ManagementData d;memcpy(&d,mgPending.payload,sizeof(d));mgPending.session=session;
-    if(!mgSeal(mgPending,d)){mgWaiting=false;mgState="Error criptografico";}memset(&d,0,sizeof(d));if(!mgWaiting)return;}
-  if(mgPending.session!=session){mgWaiting=false;mgState="Sin confirmacion: sesion cambiada";return;}
+    if(!mgSeal(mgPending,d))managementComplete(false,"Error criptografico");memset(&d,0,sizeof(d));if(!mgWaiting)return;}
+  if(mgPending.session!=session){managementComplete(false,"Sin confirmacion: sesion cambiada");return;}
   int rc=transmitFrame(mgPending,managementOnRx);
   if(rc==-32000){mgState="Pendiente: presupuesto de radio";mgNext=now+1000;return;}++mgAttempts;mgNext=now+5000;mgState="Pendiente de confirmacion";
 }
 String jsonEscape(String v){v.replace("\\","\\\\");v.replace("\"","\\\"");return v;}
 String managementStatus(){
-  return ",\"management_id\":"+String(mgSequence)+",\"remote_state_confirmed\":"+String(mgPeer.reserved&2?"true":"false")+",\"management_pending\":"+String(mgWaiting?"true":"false")+",\"remote_manual_pending\":"+String(mgPeer.reserved&1?"true":"false")+",\"paired\":"+String(corePaired?"true":"false")+",\"ssid\":\""+jsonEscape(coreApSsid)+"\",\"management_state\":\""+mgState+"\",\"remote_ssid\":\""+jsonEscape(mgPeerSsid)+"\",\"remote_known\":"+String(mgPeerKnown?"true":"false")+
+  return ",\"management_id\":"+String(mgSequence)+",\"remote_state_confirmed\":"+String(mgPeer.reserved&2?"true":"false")+",\"management_pending\":"+String(mgWaiting?"true":"false")+",\"remote_manual_pending\":"+String(mgPeer.reserved&1?"true":"false")+",\"paired\":"+String(corePaired?"true":"false")+",\"ssid\":\""+jsonEscape(coreApSsid)+"\",\"management_state\":\""+jsonEscape(mgState)+"\",\"remote_ssid\":\""+jsonEscape(mgPeerSsid)+"\",\"remote_known\":"+String(mgPeerKnown?"true":"false")+
     ",\"remote_wet\":"+String(mgPeer.wet?"true":"false")+",\"remote_simulated\":"+String(mgPeer.simulated?"true":"false")+
     ",\"remote_last_reply_age_ms\":"+(mgLastReply?"\""+u64(uptimeMs()-mgLastReply)+"\"":String("null"))+
     ",\"remote_sample\":"+String(mgPeer.sampleMs)+",\"remote_confirm_ms\":"+String(mgPeer.confirmMs)+",\"remote_heartbeat_ms\":"+String(mgPeer.heartbeatMs)+",\"remote_sleep_ms\":"+String(mgPeer.sleepMs)+

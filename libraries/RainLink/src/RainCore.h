@@ -133,7 +133,9 @@ uint32_t coreReadErrors=0,coreAuthErrors=0,coreProtocolErrors=0;
 bool coreRadioReady=false;
 uint64_t coreLastSentMs=0;
 RainFrame coreManagementReply{};bool coreManagementReplyPending=false;
-void coreQueueManagementReply(const RainFrame &f){coreManagementReply=f;coreManagementReplyPending=true;}
+uint64_t coreManagementReplyReady=0,coreManagementReplyDeadline=0;
+uint64_t managementSession();
+void coreQueueManagementReply(const RainFrame &f){coreManagementReply=f;coreManagementReplyPending=true;coreManagementReplyReady=uptimeMs()+50;coreManagementReplyDeadline=uptimeMs()+60000;}
 uint64_t coreDutyWaitMs() { return coreAirtime.wait(rtcTimeMs(),coreFrameAirtimeMs,RADIO_BUDGET_MS); }
 void recordEvent(const char *event);
 bool coreApPermanent = false;
@@ -236,8 +238,8 @@ bool initRadio(void (*onRx)(void)) {
     return false;
   }
   rc = radio.setDio2AsRfSwitch(true);
-  if (rc != RADIOLIB_ERR_NONE) Serial.printf("RF SWITCH WARNING %d\n", rc);
-  radio.setCRC(2);  // LoRa CRC-16, in addition to HMAC authentication.
+  if(rc!=RADIOLIB_ERR_NONE){Serial.printf("RF SWITCH ERROR %d\n",rc);return false;}
+  rc=radio.setCRC(2);if(rc!=RADIOLIB_ERR_NONE)return false;  // LoRa CRC-16, in addition to HMAC authentication.
   coreFrameAirtimeMs = (radio.getTimeOnAir(48) + 999) / 1000 + 5;
   radio.setPacketReceivedAction(onRx);
   rc = radio.startReceive();
@@ -265,9 +267,15 @@ int16_t transmitFrame(RainFrame &f,void (*onRx)(void)){
   return rc;
 }
 void coreServiceManagementReply(void (*onRx)(void)){
-  if(!coreManagementReplyPending)return;
-  if(transmitFrame(coreManagementReply,onRx)==RADIOLIB_ERR_NONE)coreManagementReplyPending=false;
+  const uint64_t now=uptimeMs();if(!coreManagementReplyPending||now<coreManagementReplyReady)return;
+  if(now>=coreManagementReplyDeadline||coreManagementReply.session!=managementSession()){
+    coreManagementReplyPending=false;coreLogEvent("management_reply_expired");return;
+  }
+  const int rc=transmitFrame(coreManagementReply,onRx);
+  if(rc==RADIOLIB_ERR_NONE)coreManagementReplyPending=false;
+  else coreManagementReplyReady=now+(rc==-32000?1000:500);
 }
+
 bool coreRecoverRadio(void (*onRx)(void),const char *reason){
   const uint64_t now=uptimeMs();
   if(coreMaintenance||coreOtaInProgress||(coreLastRadioRecoveryMs&&now-coreLastRadioRecoveryMs<5000))return false;

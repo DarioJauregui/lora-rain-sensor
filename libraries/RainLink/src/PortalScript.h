@@ -210,7 +210,7 @@ function paint(d){
   const remoteManual=!!d.remote_simulated,remoteReady=!!d.remote_known&&!!d.remote_prototype&&!d.management_pending;
   for(const id of ['remoteManualWet','remoteManualDry'])if($(id))$(id).disabled=!remoteReady;
   for(const id of ['remoteManualEnable','remoteManualDisable'])if($(id))$(id).disabled=!d.remote_known||!d.remote_prototype||!!d.management_pending;
-  const remoteFailure=/Rechazada|Sin confirmacion|Error/.test(d.management_state||'');
+  const remoteFailure=/Fallida|Rechazada|Sin confirmacion|Error/.test(d.management_state||'');
   if($('remoteManualState'))$('remoteManualState').textContent=d.management_pending?'Orden pendiente de confirmación del emisor':
     remoteFailure?d.management_state+' · consultar el emisor para verificar':!d.remote_known?'Consulta pendiente: modo desconocido':!d.remote_prototype?'Emisor en Producción; selecciona Prototipo en Configuración':(remoteManual?'Sensor DESACTIVADO · control manual':'Sensor ACTIVADO · lectura física')+
     (d.remote_manual_pending?' · Aplicado en emisor; esperando estado LoRa / ACK':d.remote_state_confirmed?' · Último estado confirmado':' · Estado consultado; sin ACK de estado');

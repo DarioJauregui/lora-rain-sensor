@@ -1,7 +1,7 @@
 #include "support.h"
 #include "management_types.h"
 std::deque<RainFrame> toTx,toRx;
-bool radioAvailable=true,dropAck=false,delayAck=false;
+bool radioAvailable=true,dropAck=false,delayAck=false,dropManagementReplies=false;
 RainFrame delayed{};
 #define NODE_COMMON(isTx) \
  struct Preferences:MemoryPreferences{Preferences():MemoryPreferences(isTx?"TX":"RX"){} }; \
@@ -57,7 +57,7 @@ bool applyOperational(const Operational &){return false;}
 #include "mg_functions.h"
 }
 bool emit(bool sender,RainFrame &f){
-  if(!radioAvailable)return false;
+  if(!radioAvailable||(!sender&&f.type==8&&dropManagementReplies))return false;
   uint8_t bytes[216];size_t n=rainwire::encode(f,bytes,sizeof(bytes));assert(n&&n<=216);
   RainFrame decoded{};assert(rainwire::decode(bytes,n,decoded));assert(memcmp(&f,&decoded,sizeof(f))==0);
   if(!sender&&f.type==FRAME_ACK){if(dropAck)return false;if(delayAck){delayed=f;return true;}}
@@ -74,7 +74,7 @@ void settled(){step(1200);assert(!tx::pending&&!tx::stateQueue.count&&!tx::senso
 int main(){
   tx::senderBoot=123;tx::helloNonce=987;rx::ownBoot=456;
   tx::managementOwnBoot=123;rx::managementOwnBoot=456;
-  tx::managementApplyTest=tx::applyManualSelection;rx::managementRelayTest=rx::localRelayTest;
+  tx::managementApplyTest=tx::applyManualSelection;rx::managementRelayTest=rx::localRelayTest;rx::managementReceiverConfig=rx::managedReceiverConfig;tx::managementReceiverResult=tx::receiverConfigResult;
   rx::applyControl();assert(pins[5]==LOW&&rx::relayActive());
   step();assert(tx::sessionId&&rx::sessionReady&&rx::haveState&&!rx::coilOn);
   assert(tx::applyManualSelection(rain::MANUAL_WET));settled();assert(pins[5]==HIGH&&rx::coilOn&&!rx::relayActive());
@@ -98,10 +98,17 @@ int main(){
   command={};command.kind=1;auto op=tx::getOperational();op.sampleMs=80;op.on=3400;
   memcpy(command.bytes,&op,sizeof(op));assert(rx::managementQueue(command));step(2500);
   assert(rx::mgState=="Aplicada"&&tx::testSampleMs==80&&tx::rainOnThreshold==3400);
-  // RX configuration travels as FRAME_CONFIG and its ACK confirms persistence.
-  tx::requestedConfig=rx::configWord()&~1024UL;tx::requestedPulseMs=25;tx::requestedLossSeconds=60;tx::configPending=true;
+  // RX configuration is administration: it never occupies the state/ACK slot.
+  uint32_t targetConfig=rx::configWord()&~1024UL;
+  assert(tx::managementQueueReceiver(targetConfig,25,60000));tx::configPending=true;
   step(1200);assert(!tx::configPending&&tx::commandResult=="Confirmada"&&!rx::control.follow&&rx::pulse.durationMs==25);
-  tx::requestedConfig|=1024;tx::configPending=true;step(1200);assert(rx::control.follow);
+  assert(tx::managementQueueReceiver(targetConfig|1024,25,60000));tx::configPending=true;step(1200);assert(rx::control.follow);
+  // With the configuration reply lost, fresh sensor states still take priority.
+  dropManagementReplies=true;
+  assert(tx::managementQueueReceiver(targetConfig|1024,30,60000));tx::configPending=true;
+  assert(tx::applyManualSelection(rain::MANUAL_DRY));step(1000);assert(!rx::coilOn&&!tx::sensorInput.pending&&tx::mgWaiting);
+  assert(tx::applyManualSelection(rain::MANUAL_WET));step(1000);assert(rx::coilOn&&!tx::sensorInput.pending&&tx::mgWaiting);
+  dropManagementReplies=false;step(6000);assert(!tx::mgWaiting&&!tx::configPending);
   // Local relay test is independent of radio and restores the current automatic state.
   radioAvailable=false;assert(rx::localRelayTest(false));assert(pins[5]==LOW);step(2100);assert(pins[5]==HIGH);radioAvailable=true;
   auto word=rx::configWord();assert(rx::configureReceiver(word,2500,60000,false));

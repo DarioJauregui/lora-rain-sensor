@@ -54,8 +54,13 @@ bool configureReceiver(uint32_t config,uint64_t duration,uint64_t timeout,bool r
     pulse={};pulse.durationMs=duration;pulse.policy=saved.policy;if(haveState)pulse.observe(lastRain,false,uptimeMs());applyControl();}
   recordEvent("receiver_config");return true;
 }
+bool managedReceiverConfig(uint32_t config,uint64_t duration,uint64_t timeout){
+  bool ok=configureReceiver(config,duration,timeout,false);
+  if(!ok)mgRejectReason=lastControlError==2?"Error al guardar configuracion en NVS RX":"Configuracion de receptor invalida";
+  return ok;
+}
 bool localRelayTest(bool on){
-  if(!corePrototype||coreMaintenance)return false;
+  if(!corePrototype||coreMaintenance){mgRejectReason="Prueba local disponible en Prototipo y fuera de mantenimiento";return false;}
   {ControlGuard lock;control.localTest(on,uptimeMs());applyControl();}
   recordEvent(on?"relay_test_coil_on":"relay_test_coil_off");return true;
 }
@@ -169,7 +174,7 @@ void setup(){
   coreInitLog();
   controlMutex=xSemaphoreCreateMutex();if(!controlMutex)while(true)delay(1000);
   if(xTaskCreate(controlTask,"relay",4096,nullptr,2,nullptr)!=pdPASS){coreMaintenance=true;while(true)delay(1000);}
-  coreInitDisplay();ownBoot=esp_random();managementOwnBoot=ownBoot;managementOnRx=onRadioReceive;managementRelayTest=localRelayTest;
+  coreInitDisplay();ownBoot=esp_random();managementOwnBoot=ownBoot;managementOnRx=onRadioReceive;managementRelayTest=localRelayTest;managementReceiverConfig=managedReceiverConfig;
   initRadio(onRadioReceive);coreLogEvent("boot",(int32_t)ownBoot);
   coreStartPortal(false);
 }

@@ -17,7 +17,7 @@ def function(source,name):
     body=source[match.start():pos]
     if name=="updateSensor":body=body.replace("bool immediate=false,bool report=true","bool immediate,bool report")
     return body
-common_names=["localId","managementQueue","managementSnapshot","managementObserveState","managementProcess","managementTick"]
+common_names=["localId","managementQueue","managementQueueReceiver","managementComplete","managementSnapshot","managementObserveState","managementProcess","managementTick"]
 with tempfile.TemporaryDirectory() as temp:
     dest=Path(temp)
     (dest/"management_types.h").write_text(mg[mg.index("struct __attribute__"):mg.index("bool applyOperational")],encoding="utf-8")
@@ -27,8 +27,8 @@ with tempfile.TemporaryDirectory() as temp:
         globals_text=source[start:source.index("void IRAM_ATTR onRadioReceive")]
         if name=="rx":globals_text+="\n"+re.search(r"struct __attribute__\(\(packed\)\) ReceiverSettings.*?;\};",source).group(0)+"\n"
         (dest/(name+"_globals.h")).write_text(globals_text,encoding="utf-8")
-    tx_names=["wetNow","saveEvent","loadSettings","queueState","latchRainEvent","updateSensor","saveSensorMode","applyManualSelection","processReceived","serviceRadio","getOperational","applyOperational"]
-    rx_names=["setPhysicalCoil","applyControl","saveReceiver","loadSettings","configureReceiver","localRelayTest","configWord","scheduleReply","serviceReply","sendChallenge","sendAck","processReceived","getOperational"]
+    tx_names=["wetNow","saveEvent","loadSettings","queueState","latchRainEvent","updateSensor","saveSensorMode","applyManualSelection","processReceived","serviceRadio","receiverConfigResult","getOperational","applyOperational"]
+    rx_names=["setPhysicalCoil","applyControl","saveReceiver","loadSettings","configureReceiver","managedReceiverConfig","localRelayTest","configWord","scheduleReply","serviceReply","sendChallenge","sendAck","processReceived","getOperational"]
     for name,source,names in [("tx",tx,tx_names),("rx",rx,rx_names),("mg",mg,common_names)]:
         (dest/(name+"_functions.h")).write_text("\n".join(function(source,n) for n in names),encoding="utf-8")
     (dest/"auth_functions.h").write_text("\n".join(function(core,n) for n in ["signFrame","validFrame"]),encoding="utf-8")
