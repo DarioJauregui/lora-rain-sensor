@@ -21,7 +21,8 @@ Operational getOperational();
 uint32_t managementSensorRevision();
 uint64_t managementSession();
 void managementRxAction();
-bool (*managementApplyTest)(uint8_t)=nullptr; // Optional TX-only manual sensor command
+bool (*managementApplyTest)(uint8_t)=nullptr;
+bool (*managementRelayTest)(bool)=nullptr; // Optional TX-only manual sensor command
 bool managementCanSend();
 void (*managementOnRx)()=nullptr;
 uint32_t managementOwnBoot=0;
@@ -96,14 +97,15 @@ bool managementProcess(const RainFrame &f){
   uint64_t session=managementSession();
   if(!session||f.session!=session||f.sender!=(localId()==TX_ID?RX_ID:TX_ID))return true;
   if(mgSession!=session){mgSession=session;mgHighest=0;mgHaveCache=false;}
-  if(f.type==7&&mgHaveCache&&f.seq==mgHighest&&f.event==mgCached.event){delay(65);transmitFrame(mgCached,managementOnRx);return true;}
+  if(f.type==7&&mgHaveCache&&f.seq==mgHighest&&f.event==mgCached.event){coreQueueManagementReply(mgCached);return true;}
   if(f.type==7&&f.seq<=mgHighest)return true;
   ManagementData d{};if(!mgOpen(f,d))return true;
   if(f.type==8){
     if(!mgWaiting||f.event!=mgPending.event)return true;
     mgState=d.result?"Aplicada":"Rechazada";mgWaiting=false;mgLastReply=uptimeMs();
-    if((d.kind==0||d.kind==1||d.kind==4)&&d.result){memcpy(&mgPeer,d.bytes,sizeof(mgPeer));mgPeerKnown=true;char ssid[33]{};memcpy(ssid,d.bytes+sizeof(mgPeer),32);mgPeerSsid=ssid;memcpy(&mgPeerRevision,d.bytes+sizeof(mgPeer)+33,sizeof(mgPeerRevision));}
+    if((d.kind==0||d.kind==1||d.kind==4||d.kind==5)&&d.result){memcpy(&mgPeer,d.bytes,sizeof(mgPeer));mgPeerKnown=true;char ssid[33]{};memcpy(ssid,d.bytes+sizeof(mgPeer),32);mgPeerSsid=ssid;memcpy(&mgPeerRevision,d.bytes+sizeof(mgPeer)+33,sizeof(mgPeerRevision));}
     if(d.kind==2&&d.result){char name[33]{};memcpy(name,d.bytes,32);mgPeerSsid=name;}
+    if(d.kind==5&&d.result&&coreRole=="TX")managementRxAction();
     memset(&mgPending,0,sizeof(mgPending));return true;
   }
   bool ok=false;
@@ -113,19 +115,22 @@ bool managementProcess(const RainFrame &f){
     if(d.kind==2){char ssid[33]{},pass[64]{};memcpy(ssid,d.bytes,33);memcpy(pass,d.bytes+33,64);
       ok=saveAccess(ssid,pass);memset(pass,0,sizeof(pass));memset(d.bytes,0,sizeof(d.bytes));memcpy(d.bytes,ssid,32);}
     if(d.kind==3){managementRxAction();ok=true;memset(d.bytes,0,sizeof(d.bytes));}
+    if(d.kind==5){ok=managementRelayTest&&managementRelayTest(d.bytes[0]!=0);memset(d.bytes,0,sizeof(d.bytes));}
     if(d.kind==4){ok=managementApplyTest&&managementApplyTest(d.bytes[0]);memset(d.bytes,0,sizeof(d.bytes));}
   }
   if(!ok)memset(d.bytes,0,sizeof(d.bytes));
-  if(ok&&(d.kind==1||d.kind==4))managementSnapshot(d);
+  if(ok&&(d.kind==1||d.kind==4||d.kind==5))managementSnapshot(d);
   if(ok&&d.kind)recordEvent("remote_change_applied");
   d.result=ok;mgCached=newFrame(8,localId(),managementOwnBoot,++mgSequence,session);mgCached.event=f.event;
-  if(mgSeal(mgCached,d)){mgHighest=f.seq;mgHaveCache=true;delay(65);transmitFrame(mgCached,managementOnRx);}
+  if(mgSeal(mgCached,d)){mgHighest=f.seq;mgHaveCache=true;coreQueueManagementReply(mgCached);}
   memset(&d,0,sizeof(d));return true;
 }
 void managementTick(){
-  if(!mgWaiting||coreMaintenance)return;
+  if(coreMaintenance)return;
+  if(managementCanSend()&&uptimeMs()-coreLastSentMs>=250)coreServiceManagementReply(managementOnRx);
+  if(!mgWaiting)return;
   uint64_t session=managementSession(),now=uptimeMs();
-  if(mgQueuedAt&&now-mgQueuedAt>600000ULL){
+  if(mgQueuedAt&&now-mgQueuedAt>60000ULL){
     mgWaiting=false;mgState="Sin confirmacion: operacion expirada";
     memset(&mgPending,0,sizeof(mgPending));coreLogEvent("management_expired");return;
   }
@@ -134,18 +139,19 @@ void managementTick(){
       memset(&mgPending,0,sizeof(mgPending));coreLogEvent("management_session_lost");return;}
     mgState="Esperando dispositivo";return;
   }
-  if(now<mgNext||coreDutyWaitMs()||!managementCanSend())return;
+  if(now<mgNext||!managementCanSend()||now-coreLastSentMs<250)return;
+  coreServiceManagementReply(managementOnRx);if(coreManagementReplyPending)return;
   if(coreRole=="RX"&&mgPeerAsleep&&(!mgLastSeen||now-mgLastSeen>2000)){mgState="Esperando dispositivo";return;}
   if(mgAttempts>=3){mgWaiting=false;mgState="Sin confirmacion";memset(&mgPending,0,sizeof(mgPending));coreLogEvent("management_unconfirmed");return;}
   if(!mgAttempts){ManagementData d;memcpy(&d,mgPending.payload,sizeof(d));mgPending.session=session;
     if(!mgSeal(mgPending,d)){mgWaiting=false;mgState="Error criptografico";}memset(&d,0,sizeof(d));if(!mgWaiting)return;}
   if(mgPending.session!=session){mgWaiting=false;mgState="Sin confirmacion: sesion cambiada";return;}
   int rc=transmitFrame(mgPending,managementOnRx);
-  if(rc==-32000){mgState="Pendiente: presupuesto de radio";mgNext=now+coreAirtime.wait(rtcTimeMs(),(radio.getTimeOnAir(216)+999)/1000+5);return;}++mgAttempts;mgNext=now+5000;mgState="Pendiente de confirmacion";
+  if(rc==-32000){mgState="Pendiente: presupuesto de radio";mgNext=now+1000;return;}++mgAttempts;mgNext=now+5000;mgState="Pendiente de confirmacion";
 }
 String jsonEscape(String v){v.replace("\\","\\\\");v.replace("\"","\\\"");return v;}
 String managementStatus(){
-  return ",\"remote_state_confirmed\":"+String(mgPeer.reserved&2?"true":"false")+",\"management_pending\":"+String(mgWaiting?"true":"false")+",\"remote_manual_pending\":"+String(mgPeer.reserved&1?"true":"false")+",\"paired\":"+String(corePaired?"true":"false")+",\"ssid\":\""+jsonEscape(coreApSsid)+"\",\"management_state\":\""+mgState+"\",\"remote_ssid\":\""+jsonEscape(mgPeerSsid)+"\",\"remote_known\":"+String(mgPeerKnown?"true":"false")+
+  return ",\"management_id\":"+String(mgSequence)+",\"remote_state_confirmed\":"+String(mgPeer.reserved&2?"true":"false")+",\"management_pending\":"+String(mgWaiting?"true":"false")+",\"remote_manual_pending\":"+String(mgPeer.reserved&1?"true":"false")+",\"paired\":"+String(corePaired?"true":"false")+",\"ssid\":\""+jsonEscape(coreApSsid)+"\",\"management_state\":\""+mgState+"\",\"remote_ssid\":\""+jsonEscape(mgPeerSsid)+"\",\"remote_known\":"+String(mgPeerKnown?"true":"false")+
     ",\"remote_wet\":"+String(mgPeer.wet?"true":"false")+",\"remote_simulated\":"+String(mgPeer.simulated?"true":"false")+
     ",\"remote_last_reply_age_ms\":"+(mgLastReply?"\""+u64(uptimeMs()-mgLastReply)+"\"":String("null"))+
     ",\"remote_sample\":"+String(mgPeer.sampleMs)+",\"remote_confirm_ms\":"+String(mgPeer.confirmMs)+",\"remote_heartbeat_ms\":"+String(mgPeer.heartbeatMs)+",\"remote_sleep_ms\":"+String(mgPeer.sleepMs)+

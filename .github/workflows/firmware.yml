@@ -1,7 +1,7 @@
 name: Firmware checks
 on:
   push:
-    branches: [main, codex/prototype-experiments]
+    branches: [main, codex/prototype-experiments, codex/rebuild-prototype]
   pull_request:
   workflow_dispatch:
 concurrency:

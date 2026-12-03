@@ -52,7 +52,7 @@ dialog::backdrop{background:#0008}dialog p{line-height:1.6}#helpClose{width:100%
 .help>summary{list-style:none;border:1px solid var(--line);border-radius:50%;width:20px;text-align:center;font-size:12px}
 .help{padding:0;border:0;margin-top:0;margin-bottom:0}.help p{position:absolute;z-index:3;top:20px;right:0;width:min(280px,75vw);padding:12px;background:#192b36;color:white;border-radius:7px;font-size:13px;box-shadow:0 4px 20px #0003}
 table{width:100%;border-collapse:collapse;font-size:13px}td{padding:7px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}td:last-child{text-align:right}
-#notice{padding:10px 0;min-height:38px}#connection{font-size:13px}.error{color:#9f2929}input[type=file]{width:auto}
+.action-feedback{display:block;font-size:13px;padding:8px 0;color:var(--ink)}#notice{padding:10px 0;min-height:38px}#connection{font-size:13px}.error{color:#9f2929}input[type=file]{width:auto}
 @media(max-width:520px){form .grid{grid-template-columns:minmax(0,1fr)}.actions>#refreshLink{flex:0 0 48px;margin-left:auto}.actions>h2{margin:0}input,select{font-size:16px;min-height:48px}button,.button{min-height:48px}.info{min-height:44px;width:44px}.actions{align-items:stretch}.actions>button,.actions>.button{flex:1 1 140px}.grid{gap:16px}.time-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.device-choice{padding:8px 12px}.device-selector{gap:8px}.device-selector button{min-height:64px}.device-choice strong{font-size:15px}.metric{padding:12px}.metric small{display:block;overflow-wrap:anywhere}.telemetry-group td:first-child{width:64%}.help>summary{min-height:44px;width:44px}.time-grid label{font-size:11px;overflow-wrap:anywhere}.time-grid input{padding:7px;}main{padding:12px}section,details{padding:14px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.metric b{font-size:19px}header{align-items:start;flex-direction:column}}
 </style></head><body><main data-role="__ROLE__" data-view="__ROLE__">
 <nav class="device-selector" aria-label="Seleccionar dispositivo">
@@ -63,7 +63,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td{padding:7px;border-b
 <header><h1>LoraRainSensor</h1><small>__VERSION__</small><label>Tema<select id="theme"><option value="auto">Automático</option><option value="light">Claro</option><option value="dark">Oscuro</option></select></label></header>
 <div class="toolbar"><div id="connection">Conectando al dispositivo…</div><button type="button" id="settingsButton">Configuración</button></div>
 <div id="notice" role="status" aria-live="polite"></div>
-<div class="workspace"><div class="workspace-main">
+<p id="productionBanner" class="production-alert" hidden>Modo Producción: pendiente de validar suspensión, pérdida de enlace y salida. Usa Prototipo para las pruebas actuales.</p><div class="workspace"><div class="workspace-main">
 <section id="localDevice"><h2>Ajustes de __DEVICE__ · Wi-Fi directo</h2><form action="/device" data-save>
 <div class="grid"><label>Modo<select name="mode"><option value="prototype">Prototipo</option><option value="production">Producción</option></select></label>
 <label>Pantalla<select name="display"><option value="1">Encendida</option><option value="0">Apagada</option></select></label>
@@ -81,12 +81,12 @@ table{width:100%;border-collapse:collapse;font-size:13px}td{padding:7px;border-b
 <div id="remoteSpace" hidden><h2>Configuración a través de LoRa</h2>
 <p class="hint">Los cambios se envían al otro equipo y requieren confirmación. Los datos mostrados son los últimos comunicados.</p>
 <p id="remoteState" role="status">Sin consulta</p><button data-command="/remote-read">Consultar configuración</button><div id="remoteControls"></div>
-<section id="remoteTest"><h2>Prueba remota del emisor</h2><p class="hint">Disponible en modo Prototipo. Desactiva primero el sensor físico para enviar estados manuales.</p>
+<section id="remoteTest"><h2>Prueba remota del emisor</h2><p class="hint">MOJADO y SECO seleccionan control manual directamente. Sensor físico recupera AO.</p>
 <div class="actions"><button id="remoteManualEnable" data-command="/remote-simulate" data-value="off">Desactivar sensor</button><button id="remoteManualWet" data-command="/remote-simulate" data-value="wet">Enviar MOJADO</button><button id="remoteManualDry" data-command="/remote-simulate" data-value="dry">Enviar SECO</button><button id="remoteManualDisable" data-command="/remote-simulate" data-value="sensor">Activar sensor físico</button></div><p id="remoteManualState" role="status">Consulta el modo del emisor</p></section>
 <details id="remoteSensor"><summary>Sensor y funcionamiento del emisor</summary><form action="/remote-settings" data-save>
 <div class="grid"><label>Mojado si AO ≤<input name="remote_on" type="number" value="3500" min="0" max="3900" required></label><label>Seco si AO ≥<input name="remote_off" type="number" value="3900" min="1" max="4095" required></label>
 <label>Lectura despierto (ms)<input name="remote_sample" type="number" value="50" min="10" max="60000" required></label><label>Confirmación (ms)<input name="remote_confirm_ms" type="number" value="0" min="0" max="60000" required></label>
-<label>Telemetría (ms)<input name="remote_heartbeat_ms" type="number" value="30000" min="1000" max="86400000" required></label><label>Suspensión (ms)<input name="remote_sleep_ms" type="number" value="120000" min="1000" max="86400000" required></label>
+<label>Telemetría (ms)<input name="remote_heartbeat_ms" type="number" value="5000" min="1000" max="86400000" required></label><label>Suspensión (ms)<input name="remote_sleep_ms" type="number" value="120000" min="1000" max="86400000" required></label>
 <label>Modo<select name="remote_prototype"><option value="1">Prototipo</option><option value="0">Producción</option></select></label><label>DO<select name="remote_dowake"><option value="0">Desactivado</option><option value="1">Despertar por LOW</option></select></label></div><button>Enviar configuración</button></form></details>
 <details id="remoteAccess"><summary>Identidad y acceso</summary><form action="/access" data-save><input name="target" type="hidden" value="remote"><label>Nuevo SSID<input name="ssid" maxlength="32" required autocomplete="off"></label><label>Nueva contraseña<input type="password" name="password" minlength="16" maxlength="63" required autocomplete="new-password"></label><p class="hint">Cifrado AES-GCM; se confirma después de guardar. La contraseña no se devuelve en el diagnóstico.</p><button>Enviar cambio cifrado</button></form></details></div>
 <section id="telemetryOverview"><h2>Estado y tiempos <button type="button" class="info" data-help="Se distinguen mediciones locales y últimas observaciones recibidas por LoRa." aria-label="Ayuda de estado y tiempos">i</button></h2>
@@ -99,7 +99,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td{padding:7px;border-b
 <div class="actions"><a class="button" href="/logs.csv" download>Descargar registros CSV</a></div>
 <form action="/logs/prepare" data-save>
 <p class="hint">Solo si el almacenamiento no está preparado. Inicializar borra los archivos de LittleFS, incluido cualquier registro de pruebas CSV. Conserva los ajustes NVS.</p>
-<label>Confirmación<input name="confirm" placeholder="BORRAR MEMORIA" required></label>
+<input type="hidden" name="confirm" value="1">
 <button id="logsPrepare">Inicializar almacenamiento</button></form></details>
 <details id="localUpdate"><summary>Actualizar firmware de __DEVICE__ · Wi-Fi directo</summary><form method="POST" enctype="multipart/form-data" action="/update?token=__TOKEN__">
 <p class="hint">Archivo .bin de este rol. El receptor mantiene la salida desenergizada durante mantenimiento. Si la carga falla, reinicia para recuperar el servicio.</p>

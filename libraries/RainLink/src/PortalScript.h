@@ -10,10 +10,10 @@ function fillDuration(form,value){
   for(const [key,val] of Object.entries({hours:n/3600000n,minutes:n/60000n%60n,seconds:n/1000n%60n,milliseconds:n%1000n}))
     form.elements.namedItem(key).value=String(val);
 }
-async function post(path,body={}){
+async function post(path,body={},responseStatus=()=>{}){
   let data=body instanceof URLSearchParams?body:new URLSearchParams(body);data.set('token',token);
   let r=await fetch(path,{method:'POST',body:data});let message=await r.text();
-  if(!r.ok)throw Error(message);return message;
+  if(!r.ok)throw Error(message);responseStatus(r.status||200);return message;
 }
 let initial=false,lastStatus=null,remoteReadRequested=false;
 const main=document.querySelector('main'),connectedRole=main.dataset.role;
@@ -168,14 +168,14 @@ function paint(d){
   $('source').textContent=known?(sim?'Control manual':'Sensor físico')+(local?'':' · LoRa'):'Pendiente de recepción';
   if($('relayMetricTitle'))$('relayMetricTitle').textContent=viewTx?'Control del sensor':'Relé / salida esperada';
   $('relay').textContent=viewTx?(known?(sim?'MANUAL':'Sensor físico'):'Sin datos'):(known?(d.rx_active?'Rel ON':'Rel OFF'):'Sin datos');
-  $('remaining').textContent=viewTx?(hostTx?(d.manual_feedback||'Sensor activo'):(d.management_pending?'Orden remota pendiente':d.remote_manual_pending?'Aplicada en emisor · ACK pendiente':d.remote_state_confirmed?'Último estado confirmado':'Última observación recibida')):(d.rx_restored?'Rearme manual pendiente':durationText(d.remaining_ms)+(local?'':' · último ACK'));
+  $('remaining').textContent=viewTx?(hostTx?(d.manual_feedback||'Sensor activo'):(d.management_pending?'Orden remota pendiente':d.remote_manual_pending?'Aplicada en emisor · ACK pendiente':d.remote_state_confirmed?'Último estado confirmado':'Última observación recibida')):(d.follow?'Seguimiento directo':BigInt(d.remaining_ms||0)>0?'Temp '+durationText(d.remaining_ms):'Temp --')+(local?'':' · último ACK');
   if($('signalMetricTitle'))$('signalMetricTitle').textContent='RSSI '+(hostTx?(viewTx?'RX→TX':'TX→RX'):'TX→RX');
   const rssi=hostTx&&!viewTx?d.rx_rssi_dbm:d.rssi_dbm;
   const snr=hostTx&&!viewTx?d.rx_snr_db:d.snr_db;
   $('signal').textContent=known&&age!==null?rssi+' dBm':'—';
   $('snr').textContent=known&&age!==null?'SNR '+snr+' dB':'Sin datos nuevos';
   if($('contactInfo'))$('contactInfo').textContent=viewTx?(hostTx?'Lecturas del sensor local':'Última lectura del emisor comunicada por LoRa'):'Contacto '+(d.contact_nc?'NC':'NO')+' · '+(local?'Estado calculado local':'Última orden conocida')+' · Control '+(d.rx_armed?'habilitado':'deshabilitado')+' · sin realimentación física';
-  $('radioNote').textContent=BigInt(d.duty_wait_ms||0)>0?'Radio en espera de presupuesto: '+Math.ceil(Number(d.duty_wait_ms)/1000)+' s. Los eventos pendientes se conservan.':'Últimas mediciones reales · SF'+d.sf+' · '+d.frequency_mhz+' MHz · '+d.airtime_ms+' ms por trama.';
+  $('radioNote').textContent=BigInt(d.duty_wait_ms||0)>0?'Espera por presupuesto de emisión: '+Math.ceil(Number(d.duty_wait_ms)/1000)+' s. Los eventos pendientes se conservan.':'Últimas mediciones reales · SF'+d.sf+' · '+d.frequency_mhz+' MHz · '+d.airtime_ms+' ms por trama.';
   if($('viewStateTitle'))$('viewStateTitle').textContent=viewTx?'Estado del emisor':'Estado del relé';
   if($('viewState'))$('viewState').textContent=known?(viewTx?(wet?'MOJADO':'SECO'):(d.rx_active?'Rel ON':'Rel OFF')):'Sin datos';
   if($('viewStateAge'))$('viewStateAge').textContent=known?(local?'En este estado desde hace ':'Cambio observado hace ')+timeSince(elapsed):'Sin observaciones';
@@ -184,23 +184,22 @@ function paint(d){
   if($('viewCountTitle'))$('viewCountTitle').textContent=viewTx?'Estados / recepciones':'Recepciones en RX';
   if($('viewCount'))$('viewCount').textContent=packetCount===undefined||packetCount===null?'—':packetCount;
   if($('viewCountInfo'))$('viewCountInfo').textContent=local?'Contador local':'Última telemetría disponible';
-  if($('logsState'))$('logsState').textContent=d.log_enabled?'Disponible · '+(d.log_bytes||0)+' bytes':'Almacenamiento no preparado';
-  if($('logsPrepare'))$('logsPrepare').disabled=!!d.log_enabled;
+  if($('logsState'))$('logsState').textContent=(d.log_enabled?'Disponible · '+(d.log_bytes||0)+' bytes':'Almacenamiento no preparado')+(d.storage_error?' · '+d.storage_error:'');
+
   if($('pairState'))$('pairState').textContent=d.paired?'Emparejamiento configurado · '+(d.pair_fingerprint||''): 'Emparejamiento pendiente';
   if($('relayLocalState'))$('relayLocalState').textContent=d.relay_test?'PRUEBA ACTIVA':d.rx_active?'Rel ON':'Rel OFF';
   if($('relayLocalAge'))$('relayLocalAge').textContent='Desde hace '+timeSince(d.relay_state_age_ms);
-  if($('relayElectricalState'))$('relayElectricalState').textContent=d.relay_test?'PRUEBA':d.relay_output_high?'HIGH':'LOW';
-  if($('relayPinInfo'))$('relayPinInfo').textContent='GPIO '+(d.relay_pin??'—')+' · IN activo en '+(d.relay_input_low?'LOW':'HIGH')+' · señal '+(d.relay_output_high?'3,3 V':'0 V');
-  if($('relayTestButton'))$('relayTestButton').disabled=d.maintenance||d.relay_test;
-  if($('relayTestHelp'))$('relayTestHelp').textContent=d.rx_armed?'Deshabilita el control automático para efectuar la prueba local.':
-    d.relay_test?'Prueba activa durante 2 segundos.':'Conecta la placa a 5 V y verifica el nivel IN con un multímetro; la lectura GPIO no confirma la bobina.';
+  if($('relayElectricalState'))$('relayElectricalState').textContent=(d.relay_output_high?'HIGH':'LOW')+' · '+(d.rx_coil?'Energizada':'Desenergizada');
+  if($('relayPinInfo'))$('relayPinInfo').textContent='GPIO5 · PN2222 · bobina '+(d.rx_coil?'energizada':'desenergizada')+' · NC '+(closed?'cerrado':'abierto')+' esperado';
+  if($('relayTestHelp'))$('relayTestHelp').textContent=d.relay_test?'Prueba local aplicada (2 s); después vuelve al automático':!d.rx_armed?'Salida automática deshabilitada':!d.rx_known?'Esperando el primer estado válido':d.follow?'Seguimiento directo activo':'Pulso temporizado';
+  if($('productionBanner'))$('productionBanner').hidden=local?!!d.prototype:!!d.remote_prototype;
   if($('prodWarning'))$('prodWarning').hidden=!!d.prototype;
   if($('productionModeWarning'))$('productionModeWarning').hidden=!!d.prototype;
   if($('sensorLive'))$('sensorLive').textContent='AO '+d.ao+' / 4095 · DO '+(d.do??'—')+' · '+(d.wet?'Mojado':'Seco')+(d.simulated?' (simulación)':'');
   if($('manualModeState'))$('manualModeState').textContent='Sensor '+(d.simulated?'DESACTIVADO · control manual':'ACTIVADO · lectura física')+' · '+(d.manual_feedback||'');
-  for(const id of ['manualWet','manualDry'])if($(id))$(id).disabled=!d.prototype||!d.simulated;
+  for(const id of ['manualWet','manualDry'])if($(id))$(id).disabled=!d.prototype;
   const remoteManual=!!d.remote_simulated,remoteReady=!!d.remote_known&&!!d.remote_prototype&&!d.management_pending;
-  for(const id of ['remoteManualWet','remoteManualDry'])if($(id))$(id).disabled=!remoteReady||!remoteManual;
+  for(const id of ['remoteManualWet','remoteManualDry'])if($(id))$(id).disabled=!remoteReady;
   for(const id of ['remoteManualEnable','remoteManualDisable'])if($(id))$(id).disabled=!d.remote_known||!d.remote_prototype||!!d.management_pending;
   const remoteFailure=/Rechazada|Sin confirmacion|Error/.test(d.management_state||'');
   if($('remoteManualState'))$('remoteManualState').textContent=d.management_pending?'Orden pendiente de confirmación del emisor':
@@ -230,13 +229,13 @@ function paint(d){
     group.dataset.loaded='1';
   }
   for(const form of document.querySelectorAll('form[data-pulse]')){
-    if(d.rx_known&&!form.dataset.loaded){fillDuration(form,d.pulse_ms);form.elements.policy.value=d.policy;form.elements.loss.value=d.loss;form.elements.armed.value=d.rx_armed?'1':'0';form.elements.polarity.value=d.polarity;
+    if(d.rx_known&&!form.dataset.loaded){fillDuration(form,d.pulse_ms);form.elements.policy.value=d.policy;form.elements.loss.value=d.loss;form.elements.armed.value=d.rx_armed?'1':'0';if(form.elements.follow)form.elements.follow.value=d.follow; if(form.elements.polarity)form.elements.polarity.value=d.polarity;
       if(form.elements.pin)form.elements.pin.value=String(d.relay_pin??5);
       if(form.elements.contact)form.elements.contact.value=d.contact_nc?'1':'0';
       if(form.elements.input_low)form.elements.input_low.value=d.relay_input_low?'1':'0';
       if(form.elements.loss_seconds)form.elements.loss_seconds.value=d.loss_seconds;form.dataset.loaded='1';}
   }
-  telemetry(d);
+  telemetry(d);updateActionFeedback(d);
 }
 let refreshVersion=0,paintedVersion=0;
 async function refresh(){
@@ -247,15 +246,46 @@ async function refresh(){
   paintedVersion=version;
   try{paint(data);}catch(e){$('notice').textContent='Error al actualizar la interfaz: '+e.message;console.error(e);}
 }
+const pendingActions=new Map();
+function actionFeedback(control){
+  if(!control.parentNode)return $('notice');
+  let node=control._feedback;
+  if(!node){node=document.createElement('span');node.className='action-feedback';node.setAttribute('role','status');control.parentNode.append(node);control._feedback=node;}
+  return node;
+}
+function updateActionFeedback(d){
+  for(const [control,a] of pendingActions){
+    const waiting=a.path==='/simulate'?d.manual_pending:a.path==='/receiver'?d.config_pending:d.management_pending;
+    if(waiting){a.node.textContent='Pendiente · '+(a.path==='/simulate'?(d.manual_feedback||'Esperando ACK'):a.path==='/receiver'?'Esperando ACK del receptor':d.management_state||'Esperando LoRa');continue;}
+    a.node.textContent=a.path==='/simulate'?(d.manual_feedback||'Confirmada'):a.path==='/receiver'?(d.command_result||'Confirmada'):(d.management_state==='Aplicada'?'Aplicada y confirmada por LoRa':d.management_state||'Sin confirmación');
+    pendingActions.delete(control);
+  }
+}
+async function execute(control,path,body){
+  const node=actionFeedback(control);node.textContent='Pendiente';let code=200;
+  try{
+    const message=await post(path,body,status=>{code=status;});
+    node.textContent=message;
+    if(code===202)pendingActions.set(control,{path,node});
+    await refresh();
+  }catch(e){node.textContent='Fallida · '+e.message;}
+}
 document.querySelectorAll('form[data-save]').forEach(form=>form.addEventListener('submit',async e=>{
   e.preventDefault();const button=form.querySelector('button');button.disabled=true;
-  try{const body=new URLSearchParams(new FormData(form));for(const group of form.querySelectorAll('[data-time]')){let n=BigInt(group.querySelector('[data-h]').value)*3600000n+BigInt(group.querySelector('[data-m]').value)*60000n+BigInt(group.querySelector('[data-s]').value)*1000n+BigInt(group.querySelector('[data-ms]').value);body.set(group.dataset.time,String(n/BigInt(group.dataset.unit||1)));} $('notice').textContent=await post(form.getAttribute('action'),body);for(const el of form.querySelectorAll('input[type=password]'))el.value='';await refresh();}
-  catch(e){$('notice').textContent=e.message;}finally{button.disabled=false;}
+  try{const path=form.getAttribute('action');
+    if(['/logs/prepare','/record/prepare'].includes(path)&&!confirm('¿Inicializar almacenamiento? Se borran los registros y grabaciones de LittleFS.'))return;
+    const body=new URLSearchParams(new FormData(form));body.set('confirm','1');
+    for(const group of form.querySelectorAll('[data-time]')){let n=BigInt(group.querySelector('[data-h]').value)*3600000n+BigInt(group.querySelector('[data-m]').value)*60000n+BigInt(group.querySelector('[data-s]').value)*1000n+BigInt(group.querySelector('[data-ms]').value);body.set(group.dataset.time,String(n/BigInt(group.dataset.unit||1)));}
+    await execute(button,path,body);for(const el of form.querySelectorAll('input[type=password]'))el.value='';
+  }finally{button.disabled=false;}
+
 }));
 document.querySelectorAll('[data-command]').forEach(button=>button.addEventListener('click',async()=>{
   if(button.id==='startRecord'&&lastStatus?.record_rows>0){$('replaceRecord').showModal();return;}
   button.disabled=true;
-  try{$('notice').textContent=await post(button.dataset.command,{value:button.dataset.value||'',replace:'1',start_iso:new Date().toISOString()});await refresh();}catch(e){$('notice').textContent=e.message;}finally{button.disabled=false;if(lastStatus)paint(lastStatus);}
+  try{await execute(button,button.dataset.command,{value:button.dataset.value||'',replace:'1',start_iso:new Date().toISOString()});}
+  finally{button.disabled=false;if(lastStatus)paint(lastStatus);}
+
 }));
 if($('confirmRecord')){
   $('cancelRecord').addEventListener('click',()=>$('replaceRecord').close());
@@ -267,8 +297,9 @@ if($('theme')){
   function setTheme(){document.documentElement.dataset.theme=theme.value==='auto'?(media.matches?'dark':'light'):theme.value;localStorage.setItem('rain-theme',theme.value);}
   theme.addEventListener('change',setTheme);media.addEventListener('change',setTheme);setTheme();
   const tx=document.querySelector('main').dataset.role==='TX';
-  const relayForm=document.querySelector('form[data-pulse]');if(tx&&relayForm){const box=relayForm.closest('details');$('remoteControls').append(box);}
+  const relayForm=document.querySelector('form[data-pulse]');if(tx&&relayForm){const box=relayForm.closest('section');$('remoteControls').append(box);}
   $('remoteSensor').hidden=tx;
+  for(const node of document.querySelectorAll('#receiverControls [data-role=TX]'))node.hidden=!tx;
   if($('remoteTest'))$('remoteTest').hidden=connectedRole!=='RX';
   // All operational times use a shared H:M:S:ms editor. Integer arithmetic preserves 64-bit durations.
   document.querySelectorAll('input[type=number]').forEach(input=>{
@@ -305,14 +336,6 @@ function setupSettings(){
   updateSettingsVisibility();
 }
 setupSettings();
-if($('relayTestButton'))$('relayTestButton').addEventListener('click',async()=>{
-  if(!lastStatus||lastStatus.maintenance)return;
-  if(lastStatus.rx_armed){$('notice').textContent='Deshabilita el control automático del relé antes de probar la salida.';return;}
-  const answer=prompt('Con la carga desconectada, escribe PROBAR para accionar la salida durante 2 segundos.');
-  if(answer!=='PROBAR')return;
-  try{$('notice').textContent=await post('/relay-test',{confirm:answer});await refresh();}
-  catch(e){$('notice').textContent=e.message;}
-});
 post('/time',{epoch_ms:String(Date.now())}).catch(()=>{});
 document.querySelectorAll('details.help').forEach(details=>{
   const summary=details.querySelector('summary'),message=details.querySelector('p').textContent;

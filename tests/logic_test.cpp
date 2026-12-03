@@ -108,24 +108,20 @@ int main() {
   longPulse.observe(true, true, 5000);
   longPulse.tick(4294967296ULL, true); assert(longPulse.active); // beyond millis() wrap
 
+  rain::RelayControl relay;
+  assert(!relay.coil && relay.contactClosed());
+  relay.observe(true,true,10);assert(relay.coil && !relay.contactClosed());
+  relay.observe(false,false,20);assert(!relay.coil && relay.contactClosed());
+  for(int i=0;i<1000;++i){relay.observe(i%2==0,false,30+i);assert(relay.coil==(i%2==0));}
+  relay.localTest(true,2000);assert(relay.coil);relay.tick(4000);assert(!relay.coil);
+  relay.follow=false;relay.pulse.durationMs=10;relay.observe(false,false,5000);relay.observe(true,true,5010);
+  assert(relay.coil);relay.tick(5020);assert(!relay.coil);
   rain::Airtime budget;
-  for (int i = 0; i < 60; ++i) assert(budget.spend(i * 1000, 500));
-  assert(!budget.spend(60000, 500));
-  assert(budget.wait(60000, 500) == 3540000);
-  auto afterSleep = budget; // RTC RAM survives a deep-sleep restart
-  assert(!afterSleep.spend(120000, 500));
-  assert(afterSleep.spend(3600000, 500));
-  assert(afterSleep.used == 30000);
-  afterSleep.expire(7200000); assert(afterSleep.used == 0);
-  rain::Airtime reserved;
-  assert(reserved.spend(0,10000));
-  assert(reserved.spend(1000,1000,12000));
-  assert(reserved.spend(2000,1000,12000));
-  assert(!reserved.spend(3000,1000,12000)); // leave capacity for ACK and state
-  assert(reserved.spend(3000,1000)); // priority frame uses full 30 s budget
-  assert(reserved.wait(3000,1000,12000)==3597000); // no background leak while over cap
+  for(int i=0;i<10000;++i)assert(budget.spend(i*100,1,300000));
+  assert(budget.used==10000); // More than 256 emissions never exhaust an entry count.
   rain::Airtime full;
-  for (int i=0; i<256; ++i) assert(full.spend(i, 1));
-  assert(!full.spend(300, 1)); // full ring must not overwrite recent entries
-  std::cout << "Control, duration, detector and rolling airtime tests passed\n";
+  assert(full.spend(0,300000,300000));assert(!full.spend(1,1,300000));
+  assert(full.wait(3600000,1,300000)==60000); // Minute buckets expire conservatively.
+  assert(full.spend(3660000,1,300000));
+  std::cout << "Sensor, relay, pulse, queue and airtime tests passed\n";
 }
