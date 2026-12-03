@@ -9,7 +9,7 @@ rx=(root/"Receptor/Receptor.ino").read_text(encoding="utf-8")
 core=(root/"libraries/RainLink/src/RainCore.h").read_text(encoding="utf-8")
 mg=(root/"libraries/RainLink/src/Management.h").read_text(encoding="utf-8")
 def function(source,name):
-    match=re.search(r"^(?:bool|void|uint32_t|uint64_t|Operational|size_t|String|const char \*)\s*"+name+r"\([^\n]*\)\s*\{",source,re.M)
+    match=re.search(r"^(?:bool|void|uint32_t|uint64_t|Operational|size_t|String|const char \*)\s*"+name+r"\([^\n]*?\)\s*\{",source,re.M)
     assert match,name
     pos=match.end();depth=1
     while depth:
