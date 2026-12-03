@@ -6,9 +6,10 @@ if sys.platform == "win32":
 root=Path(__file__).resolve().parents[1]
 tx=(root/"Emisor/Emisor.ino").read_text(encoding="utf-8")
 rx=(root/"Receptor/Receptor.ino").read_text(encoding="utf-8")
+core=(root/"libraries/RainLink/src/RainCore.h").read_text(encoding="utf-8")
 mg=(root/"libraries/RainLink/src/Management.h").read_text(encoding="utf-8")
 def function(source,name):
-    match=re.search(r"^(?:bool|void|uint32_t|uint64_t|Operational|size_t|String) "+name+r"\([^\n]*\)\s*\{",source,re.M)
+    match=re.search(r"^(?:bool|void|uint32_t|uint64_t|Operational|size_t|String|const char \*)\s*"+name+r"\([^\n]*\)\s*\{",source,re.M)
     assert match,name
     pos=match.end();depth=1
     while depth:
@@ -30,6 +31,15 @@ with tempfile.TemporaryDirectory() as temp:
     rx_names=["setPhysicalCoil","applyControl","saveReceiver","loadSettings","configureReceiver","localRelayTest","configWord","scheduleReply","serviceReply","sendChallenge","sendAck","processReceived","getOperational"]
     for name,source,names in [("tx",tx,tx_names),("rx",rx,rx_names),("mg",mg,common_names)]:
         (dest/(name+"_functions.h")).write_text("\n".join(function(source,n) for n in names),encoding="utf-8")
-    binary=dest/"integration-test"
-    subprocess.run(["c++","-std=c++17","-Wall","-Wextra","-Werror","-Wno-misleading-indentation","-Wno-sign-compare","-Wno-address-of-packed-member","-fsanitize=undefined,address","-I",str(root/"libraries/RainLink/src"),"-I",str(root/"tests"),"-I",temp,str(root/"tests/firmware_test.cpp"),"-o",str(binary)],check=True)
-    subprocess.run([str(binary)],check=True)
+    (dest/"auth_functions.h").write_text("\n".join(function(core,n) for n in ["signFrame","validFrame"]),encoding="utf-8")
+    storage_names=["coreLogPath","coreInitLog","coreLogEvent","corePrepareLog","coreLogBytes"]
+    storage="\n".join(function(core,n) for n in storage_names)
+    start=core.index('  web.on("/logs.csv",HTTP_GET,[](){')
+    end=core.index('  web.on("/device"',start)
+    handler=core[start:end].strip().replace('web.on("/logs.csv",HTTP_GET,[](){','void downloadLogs(){',1)
+    assert handler.endswith('});');handler=handler[:-3]+'}'
+    (dest/"storage_functions.h").write_text(storage+"\n"+handler,encoding="utf-8")
+    for name in ["firmware","protocol","storage"]:
+        binary=dest/(name+"-test")
+        subprocess.run(["c++","-std=c++17","-Wall","-Wextra","-Werror","-Wno-misleading-indentation","-Wno-sign-compare","-Wno-address-of-packed-member","-fsanitize=undefined,address","-I",str(root/"libraries/RainLink/src"),"-I",str(root/"tests"),"-I",temp,str(root/("tests/"+name+"_test.cpp")),"-lmbedcrypto","-o",str(binary)],check=True)
+        subprocess.run([str(binary)],check=True)

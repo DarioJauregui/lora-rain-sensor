@@ -329,7 +329,7 @@ void serviceRadio() {
   if(!sessionId){
     auto f=newFrame(FRAME_HELLO,TX_ID,senderBoot,0,helloNonce);
     int16_t rc=transmitFrame(f,onRadioReceive);recordEvent(rc==RADIOLIB_ERR_NONE?"hello":"hello_error");
-    nextSend=now+helloBackoff;helloBackoff=constrain(helloBackoff*2,2000UL,30000UL);return;
+    nextSend=now+helloBackoff;helloBackoff=corePrototype?2000:constrain(helloBackoff*2,2000UL,30000UL);return;
   }
   if(!pending&&(configPending||resetPending)){
     pendingFrame=newFrame(FRAME_CONFIG,TX_ID,senderBoot,++txSequence,sessionId);

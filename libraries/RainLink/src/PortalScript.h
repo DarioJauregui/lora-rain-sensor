@@ -196,14 +196,14 @@ function paint(d){
   if($('prodWarning'))$('prodWarning').hidden=!!d.prototype;
   if($('productionModeWarning'))$('productionModeWarning').hidden=!!d.prototype;
   if($('sensorLive'))$('sensorLive').textContent='AO '+d.ao+' / 4095 · DO '+(d.do??'—')+' · '+(d.wet?'Mojado':'Seco')+(d.simulated?' (simulación)':'');
-  if($('manualModeState'))$('manualModeState').textContent='Sensor '+(d.simulated?'DESACTIVADO · control manual':'ACTIVADO · lectura física')+' · '+(d.manual_feedback||'');
+  if($('manualModeState'))$('manualModeState').textContent=(!d.prototype?'Requiere modo Prototipo · ':'')+'Sensor '+(d.simulated?'DESACTIVADO · control manual':'ACTIVADO · lectura física')+' · '+(d.manual_feedback||'');
   for(const id of ['manualWet','manualDry'])if($(id))$(id).disabled=!d.prototype;
   const remoteManual=!!d.remote_simulated,remoteReady=!!d.remote_known&&!!d.remote_prototype&&!d.management_pending;
   for(const id of ['remoteManualWet','remoteManualDry'])if($(id))$(id).disabled=!remoteReady;
   for(const id of ['remoteManualEnable','remoteManualDisable'])if($(id))$(id).disabled=!d.remote_known||!d.remote_prototype||!!d.management_pending;
   const remoteFailure=/Rechazada|Sin confirmacion|Error/.test(d.management_state||'');
   if($('remoteManualState'))$('remoteManualState').textContent=d.management_pending?'Orden pendiente de confirmación del emisor':
-    remoteFailure?d.management_state+' · consultar el emisor para verificar':!d.remote_known?'Consulta pendiente: modo desconocido':(remoteManual?'Sensor DESACTIVADO · control manual':'Sensor ACTIVADO · lectura física')+
+    remoteFailure?d.management_state+' · consultar el emisor para verificar':!d.remote_known?'Consulta pendiente: modo desconocido':!d.remote_prototype?'Emisor en Producción; selecciona Prototipo en Configuración':(remoteManual?'Sensor DESACTIVADO · control manual':'Sensor ACTIVADO · lectura física')+
     (d.remote_manual_pending?' · Aplicado en emisor; esperando estado LoRa / ACK':d.remote_state_confirmed?' · Último estado confirmado':' · Estado consultado; sin ACK de estado');
   if($('manualEnable'))$('manualEnable').disabled=!d.prototype;
   if($('manualDisable'))$('manualDisable').disabled=!d.prototype;
@@ -266,7 +266,7 @@ async function execute(control,path,body){
   try{
     const message=await post(path,body,status=>{code=status;});
     node.textContent=message;
-    if(code===202)pendingActions.set(control,{path,node});
+    if(code===202){node.textContent='Pendiente · '+message;pendingActions.set(control,{path,node});}
     await refresh();
   }catch(e){node.textContent='Fallida · '+e.message;}
 }

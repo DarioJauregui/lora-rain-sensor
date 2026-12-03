@@ -57,5 +57,25 @@ struct MemoryPreferences {
   uint64_t getULong64(const char*k,uint64_t v=0){return get(k,v);}size_t putULong64(const char*k,uint64_t v){return put(k,v);}
   bool getBool(const char*k,bool v=false){return get(k,v);}size_t putBool(const char*k,bool v){return put(k,v);}
 };
-struct File {void close(){};};
+inline std::map<std::string,std::string> files;
+inline bool fsMounted=false,fsFormatted=false,fsFailOpen=false,fsFailWrite=false;
+struct File {
+  std::string *data=nullptr;size_t position=0;
+  explicit operator bool() const{return data!=nullptr;}
+  void close(){data=nullptr;}
+  size_t size(){return data?data->size():0;}
+  size_t print(const String &s){if(!data||fsFailWrite)return 0;data->append(s);return s.size();}
+  bool available(){return data&&position<data->size();}
+  char read(){return (*data)[position++];}
+};
+struct MemoryFS {
+  bool begin(bool=false,const char * ="/littlefs",int=10,const char * ="spiffs"){fsMounted=fsFormatted;return fsMounted;}
+  void end(){fsMounted=false;}
+  bool exists(const char *p){return files.count(p);}
+  bool remove(const char *p){return files.erase(p)>0;}
+  File open(const char *p,const char *mode){
+    if(!fsMounted||fsFailOpen||(mode[0]=='r'&&!files.count(p)))return {};
+    if(mode[0]=='w')files[p].clear();return File{&files[p],0};
+  }
+};
 bool emit(bool tx,RainFrame &f);

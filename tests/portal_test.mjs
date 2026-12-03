@@ -136,4 +136,11 @@ pendingReplies[0]({ok:true,json:async()=>({...fixture,simulated:false})});await 
 assert.equal(element('manualWet').disabled,false);
 pendingReplies[1]({ok:true,json:async()=>({...fixture,simulated:true})});await nextSlow;
 assert.equal(element('manualWet').disabled,false);
+// HTTP 202 is pending until the actual remote status confirms application.
+ctx.fetch=async(path,options)=>options?.method==='POST'?{ok:true,status:202,text:async()=>'Solicitud encolada'}:
+  {ok:true,json:async()=>({...fixture,management_pending:true,management_state:'Pendiente de confirmacion'})};
+await vm.runInContext("execute($('testRemote'),'/remote-simulate',{value:'wet'})",ctx);
+assert.match(element('notice').textContent,/Pendiente/);
+vm.runInContext('paint({...lastStatus,management_pending:false,management_state:"Aplicada"})',ctx);
+assert.match(element('notice').textContent,/confirmada por LoRa/);
 console.log('Portal: stable TX/RX selector, visual telemetry, simulation and CSRF passed');
