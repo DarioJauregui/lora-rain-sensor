@@ -17,6 +17,7 @@ bool simulated=false,sessionReady=false,commsLost=true,relayTestRunning=false;
 bool lastPhysicalCoil=false,loggedLinkLost=true,loggedRelayActive=true;
 uint64_t lastResyncMs=0,lastRadioProbeMs=0,wetStateSinceMs=0,receiverSession=0,senderNonce=0;
 uint32_t ownBoot=0,senderBoot=0,ownSeq=0,highestSeq=0,lastEvent=0,peerHeartbeatMs=5000;
+uint8_t lastControlError=0;
 uint32_t rxCount=0,duplicates=0,authRejects=0;
 uint16_t lastAO=0,lastBatteryMv=0;
 float lastRssi=-150,lastSnr=-20;
@@ -45,10 +46,10 @@ void loadSettings(){
   pulse.durationMs=s.duration;pulse.policy=s.policy;control.loss=s.loss;control.lossMs=s.timeout;control.enabled=s.enabled;control.follow=s.follow;
 }
 bool configureReceiver(uint32_t config,uint64_t duration,uint64_t timeout,bool reset){
-  if(reset)return true;
-  if((config&~0x4dfUL)||((config>>1)&3)>2||((config>>3)&3)>2||timeout<1000||timeout>UINT32_MAX)return false;
+  lastControlError=0;if(reset)return true;
+  if((config&~0x4dfUL)||((config>>1)&3)>2||((config>>3)&3)>2||timeout<1000||timeout>UINT32_MAX){lastControlError=1;return false;}
   ReceiverSettings saved{0x52585333,duration,timeout,(uint8_t)((config>>1)&3),(uint8_t)((config>>3)&3),(uint8_t)(config&1),(uint8_t)((config>>10)&1)};
-  if(!saveReceiver(saved)){recordEvent("settings_write_error");return false;}
+  if(!saveReceiver(saved)){lastControlError=2;recordEvent("settings_write_error");return false;}
   {ControlGuard lock;control.enabled=saved.enabled;control.follow=saved.follow;control.loss=saved.loss;control.lossMs=timeout;
     pulse={};pulse.durationMs=duration;pulse.policy=saved.policy;if(haveState)pulse.observe(lastRain,false,uptimeMs());applyControl();}
   recordEvent("receiver_config");return true;
@@ -114,6 +115,7 @@ void sendAck(uint32_t seq,bool config=false,bool rejected=false){
   auto f=newFrame(FRAME_ACK,RX_ID,ownBoot,++ownSeq,receiverSession);f.ackSeq=seq;
   {ControlGuard lock;f.wet=lastRain?1:0;f.event=lastEvent;f.config=configWord();f.pulseMs=pulse.durationMs;f.remainingMs=control.follow?0:pulse.remaining(uptimeMs());f.echo=lossTimeoutMs;
     if(controlArmed)f.flags|=ACK_RELAY_ARMED;if(coilOn)f.flags|=ACK_COIL_ON;if(relayActive())f.flags|=ACK_ACTIVE;
+    if(rejected&&!coreMaintenance&&lastControlError==2)f.flags|=ACK_STORAGE_ERROR;
     if(coreMaintenance)f.flags|=ACK_MAINTENANCE;if(config)f.flags|=ACK_CONFIG;if(rejected)f.flags|=ACK_REJECTED;
     f.peerRssi10=roundf(lastRssi*10);f.peerSnr10=roundf(lastSnr*10);}
   scheduleReply(f);radio.startReceive();

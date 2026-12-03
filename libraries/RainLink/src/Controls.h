@@ -17,5 +17,5 @@ inline String pulseControls(){
     "<button type='button' class='info' data-help='Prototipo: seguimiento directo, habilitado y pérdida tras 60 s. MOJADO energiza bobina y abre NC. El pulso solo se utiliza en modo temporizado. Duración cero no produce pulso.' aria-label='Ayuda del receptor'>i</button>"
     "<p id='prodWarning' class='production-alert' hidden>Producción pendiente de validar: pérdida de enlace, suspensión, alimentación y tiempos.</p>"
     "<div class='actions'><button>Aplicar configuración</button><span id='receiverCommand' role='status'></span></div></form>"
-    "<div class='actions' data-role='TX'><button data-command='/relay-test' data-value='on'>Prueba remota: energizar (2 s)</button><button data-command='/relay-test' data-value='off'>Prueba remota: desenergizar (2 s)</button></div></section>");
+    "</section>");
 }

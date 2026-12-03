@@ -13,6 +13,7 @@ static const uint8_t FRAME_ACK = 4;
 static const uint8_t FRAME_MAINT = 5;
 static const uint8_t FRAME_CONFIG = 6;
 static const uint8_t FRAME_RESYNC = 9;
+static const uint8_t ACK_STORAGE_ERROR = 0x01;
 static const uint8_t ACK_COIL_ON = 0x04;
 static const uint8_t ACK_ACTIVE = 0x08;
 static const uint8_t ACK_MAINTENANCE = 0x10;

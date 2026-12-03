@@ -265,7 +265,7 @@ function actionFeedback(control){
 function updateActionFeedback(d){
   for(const [control,a] of pendingActions){
     const waiting=a.path==='/simulate'?d.manual_pending:a.path==='/receiver'?d.config_pending:d.management_pending;
-    if(waiting){a.node.textContent='Pendiente · '+(a.path==='/simulate'?(d.manual_feedback||'Esperando ACK'):a.path==='/receiver'?'Esperando ACK del receptor':d.management_state||'Esperando LoRa');continue;}
+    if(waiting){a.node.textContent=(a.path==='/simulate'?(d.manual_feedback||'Esperando ACK'):a.path==='/receiver'?'Esperando ACK del receptor':d.management_state||'Esperando LoRa');continue;}
     a.node.textContent=a.path==='/simulate'?(d.manual_feedback||'Confirmada'):a.path==='/receiver'?(d.command_result||'Confirmada'):(d.management_state==='Aplicada'?'Aplicada y confirmada por LoRa':d.management_state||'Sin confirmación');
     pendingActions.delete(control);
   }
@@ -289,6 +289,7 @@ document.querySelectorAll('form[data-save]').forEach(form=>form.addEventListener
   }finally{button.disabled=false;}
 
 }));
+document.querySelectorAll('[data-command]').forEach(button=>actionFeedback(button));
 document.querySelectorAll('[data-command]').forEach(button=>button.addEventListener('click',async()=>{
   if(button.id==='startRecord'&&lastStatus?.record_rows>0){$('replaceRecord').showModal();return;}
   button.disabled=true;
@@ -310,6 +311,7 @@ if($('theme')){
   $('remoteSensor').hidden=tx;
   for(const node of document.querySelectorAll('#receiverControls [data-role=TX]'))node.hidden=!tx;
   if($('remoteTest'))$('remoteTest').hidden=connectedRole!=='RX';
+  if($('remoteRelayTest'))$('remoteRelayTest').hidden=connectedRole!=='TX';
   // All operational times use a shared H:M:S:ms editor. Integer arithmetic preserves 64-bit durations.
   document.querySelectorAll('input[type=number]').forEach(input=>{
     if(!/^(sample|confirm_ms|heartbeat|sleep|loss_seconds|remote_sample|remote_confirm_ms|remote_heartbeat_ms|remote_sleep_ms)$/.test(input.name))return;
@@ -323,14 +325,14 @@ if($('theme')){
 const configItems=[
   ['localDevice',true],['memorySettings',true],['sensorSettings',true],
   ['localAccess',true],['localPair',true],['logsSettings',true],['localUpdate',true],
-  ['remoteSensor',false],['remoteAccess',false]
+  ['remoteSensor',false],['remoteAccess',false],['receiverControls',null]
 ];
 function updateSettingsVisibility(){
   if(!$('settingsBody'))return;
   const local=selectedRole===connectedRole;
   for(const [id,isLocal] of configItems){
     const element=$(id);if(element&&element.parentNode===$('settingsBody')){
-      element.hidden=isLocal!==local||(id==='remoteSensor'&&selectedRole!=='TX');
+      element.hidden=isLocal===null?selectedRole!=='RX':isLocal!==local||(id==='remoteSensor'&&selectedRole!=='TX');
     }
   }
 }

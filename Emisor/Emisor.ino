@@ -312,7 +312,7 @@ void processReceived() {
       }else if(f.flags&ACK_REJECTED){manualFeedback="Rechazada por el receptor";recordEvent("sensor_command_rejected");}
 
     }else if(f.flags&(ACK_CONFIG|ACK_REJECTED)){
-      configPending=false;resetPending=false;commandResult=f.flags&ACK_CONFIG?"Confirmada":"Rechazada por el receptor";
+      configPending=false;resetPending=false;commandResult=f.flags&ACK_CONFIG?"Confirmada":f.flags&ACK_STORAGE_ERROR?"Error al guardar configuracion en RX":f.flags&ACK_MAINTENANCE?"RX en mantenimiento":"Configuracion rechazada por RX";
       recordEvent(f.flags&ACK_CONFIG?"receiver_config_confirmed":"receiver_command_rejected");
     }
     pending=false;awaitingAck=false;helloBackoff=2000;recordEvent("ack");

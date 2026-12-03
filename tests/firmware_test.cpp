@@ -94,11 +94,19 @@ int main(){
   // Remote manual command: execute real management dispatcher on both nodes.
   ManagementData command{};command.kind=4;command.bytes[0]=rain::MANUAL_WET;
   assert(rx::managementQueue(command));step(2500);assert(!rx::mgWaiting&&rx::mgState=="Aplicada"&&rx::coilOn);
+  // Sensor settings travel through the real remote dispatcher and survive reload.
+  command={};command.kind=1;auto op=tx::getOperational();op.sampleMs=80;op.on=3400;
+  memcpy(command.bytes,&op,sizeof(op));assert(rx::managementQueue(command));step(2500);
+  assert(rx::mgState=="Aplicada"&&tx::testSampleMs==80&&tx::rainOnThreshold==3400);
+  // RX configuration travels as FRAME_CONFIG and its ACK confirms persistence.
+  tx::requestedConfig=rx::configWord()&~1024UL;tx::requestedPulseMs=25;tx::requestedLossSeconds=60;tx::configPending=true;
+  step(1200);assert(!tx::configPending&&tx::commandResult=="Confirmada"&&!rx::control.follow&&rx::pulse.durationMs==25);
+  tx::requestedConfig|=1024;tx::configPending=true;step(1200);assert(rx::control.follow);
   // Local relay test is independent of radio and restores the current automatic state.
   radioAvailable=false;assert(rx::localRelayTest(false));assert(pins[5]==LOW);step(2100);assert(pins[5]==HIGH);radioAvailable=true;
   auto word=rx::configWord();assert(rx::configureReceiver(word,2500,60000,false));
   rx::control={};rx::loadSettings();assert(rx::control.follow&&rx::pulse.durationMs==2500&&rx::control.enabled);
-  assert(tx::saveSensorMode());tx::sensorInput={};tx::loadSettings();assert(tx::sensorInput.manual&&tx::sensorInput.value);
+  assert(tx::saveSensorMode());tx::sensorInput={};tx::loadSettings();assert(tx::sensorInput.manual&&tx::sensorInput.value&&tx::testSampleMs==80);
   failWrite=true;assert(!rx::configureReceiver(word,123,60000,false));failWrite=false;assert(rx::pulse.durationMs==2500);
   // Long running link: 20,000 polling cycles with no session/queue exhaustion.
   step(7200000);assert(tx::sessionId&&rx::sessionReady&&!tx::stateQueue.count);
