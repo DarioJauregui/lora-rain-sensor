@@ -89,11 +89,12 @@ void coreInitLog(bool filesystemMounted=false){
   coreLogError="";
   Preferences p;if(p.begin("rainlog",true)){coreLogSlot=p.getUChar("slot",0)&1;p.end();}
 }
-void coreLogEvent(const char *event,int32_t value=0){
+void coreLogEvent(const char *event,int32_t value=0,uint64_t eventAt=UINT64_MAX){
   if(!coreLogReady||!event)return;
   if(!strcmp(event,"sample")||!strcmp(event,"tx")||!strcmp(event,"radio_ok"))return;
-  uint64_t utc=coreUtcAvailable?(uint64_t)(coreUtcOffsetMs+(int64_t)uptimeMs()):0;
-  String row=(utc?u64(utc):String(""))+","+u64(uptimeMs())+","+coreRole+","+event+","+String(value)+"\n";
+  if(eventAt==UINT64_MAX)eventAt=uptimeMs();
+  uint64_t utc=coreUtcAvailable?(uint64_t)(coreUtcOffsetMs+(int64_t)eventAt):0;
+  String row=(utc?u64(utc):String(""))+","+u64(eventAt)+","+coreRole+","+event+","+String(value)+"\n";
   File f=LittleFS.open(coreLogPath(coreLogSlot),"a");
   if(!f){coreLogError="No se pudo abrir el registro";++coreLogFailures;return;}
   if(f.size()+row.length()>CORE_LOG_SEGMENT_LIMIT){

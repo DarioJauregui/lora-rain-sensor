@@ -10,7 +10,7 @@ RainFrame delayed{};
  String coreRole=isTx?"TX":"RX",coreApSsid=isTx?"test-TX":"test-RX"; \
  RainFrame coreManagementReply{};bool coreManagementReplyPending=false; \
  std::vector<std::string> events; \
- void coreLogEvent(const char *e,int32_t=0){events.emplace_back(e);} \
+ void coreLogEvent(const char *e,int32_t=0,uint64_t=UINT64_MAX){events.emplace_back(e);} \
  void recordEvent(const char *e){events.emplace_back(e);} \
  uint64_t coreDutyWaitMs(){return 0;} \
  void coreSaveDevice(){} \
@@ -67,7 +67,7 @@ bool emit(bool sender,RainFrame &f){
 void step(unsigned duration=1000){
   for(unsigned i=0;i<duration;i+=10){clockMs+=10;
     if(tx::rxInterrupt)tx::processReceived();if(rx::rxInterrupt)rx::processReceived();
-    rx::applyControl();rx::serviceReply();tx::serviceRadio();tx::managementTick();rx::managementTick();
+    rx::applyControl();rx::serviceRelayLog();rx::serviceReply();tx::serviceRadio();tx::managementTick();rx::managementTick();
   }
 }
 void settled(){step(1200);assert(!tx::pending&&!tx::stateQueue.count&&!tx::sensorInput.pending);}
@@ -76,6 +76,9 @@ int main(){
   tx::managementOwnBoot=123;rx::managementOwnBoot=456;
   tx::managementApplyTest=tx::applyManualSelection;rx::managementRelayTest=rx::localRelayTest;rx::managementReceiverConfig=rx::managedReceiverConfig;tx::managementReceiverResult=tx::receiverConfigResult;
   rx::applyControl();assert(pins[5]==LOW&&rx::relayActive());
+  // Two physical transitions between main-loop iterations retain their own timestamps.
+  rx::setPhysicalCoil(true);rx::setPhysicalCoil(false);assert(rx::relayEvents.count==2);
+  rx::serviceRelayLog();assert(!rx::relayEvents.count&&!rx::relayLogOverflows);
   step();assert(tx::sessionId&&rx::sessionReady&&rx::haveState&&!rx::coilOn);
   assert(tx::applyManualSelection(rain::MANUAL_WET));settled();assert(pins[5]==HIGH&&rx::coilOn&&!rx::relayActive());
   assert(tx::applyManualSelection(rain::MANUAL_DRY));settled();assert(pins[5]==LOW&&!rx::coilOn&&rx::relayActive());

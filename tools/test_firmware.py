@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as temp:
         if name=="rx":globals_text+="\n"+re.search(r"struct __attribute__\(\(packed\)\) ReceiverSettings.*?;\};",source).group(0)+"\n"
         (dest/(name+"_globals.h")).write_text(globals_text,encoding="utf-8")
     tx_names=["wetNow","saveEvent","loadSettings","queueState","latchRainEvent","updateSensor","saveSensorMode","applyManualSelection","processReceived","serviceRadio","receiverConfigResult","getOperational","applyOperational"]
-    rx_names=["setPhysicalCoil","applyControl","saveReceiver","loadSettings","configureReceiver","managedReceiverConfig","localRelayTest","configWord","scheduleReply","serviceReply","sendChallenge","sendAck","processReceived","getOperational"]
+    rx_names=["setPhysicalCoil","serviceRelayLog","applyControl","saveReceiver","loadSettings","configureReceiver","managedReceiverConfig","localRelayTest","configWord","scheduleReply","serviceReply","sendChallenge","sendAck","processReceived","getOperational"]
     for name,source,names in [("tx",tx,tx_names),("rx",rx,rx_names),("mg",mg,common_names)]:
         (dest/(name+"_functions.h")).write_text("\n".join(function(source,n) for n in names),encoding="utf-8")
     (dest/"auth_functions.h").write_text("\n".join(function(core,n) for n in ["signFrame","validFrame"]),encoding="utf-8")

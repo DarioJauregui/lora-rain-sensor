@@ -24,11 +24,24 @@ float lastRssi=-150,lastSnr=-20;
 volatile bool rxInterrupt=false;
 RainFrame queuedReply{};bool replyPending=false;uint64_t replyReadyMs=0;
 uint32_t replyDeferred=0,replySent=0,replySendErrors=0;
+struct RelayEvent {uint64_t at;bool coil;};
+rain::Queue<RelayEvent,16> relayEvents;
+uint32_t relayLogOverflows=0;
 SemaphoreHandle_t controlMutex=nullptr;
 struct ControlGuard {ControlGuard(){xSemaphoreTake(controlMutex,portMAX_DELAY);}~ControlGuard(){xSemaphoreGive(controlMutex);}};
 void IRAM_ATTR onRadioReceive(){rxInterrupt=true;}
 void recordEvent(const char *event){Serial.printf("%llu %s\n",(unsigned long long)uptimeMs(),event);coreLogEvent(event);}
-void setPhysicalCoil(bool on){digitalWrite(relayPin,on?HIGH:LOW);lastPhysicalCoil=on;}
+void setPhysicalCoil(bool on){
+  digitalWrite(relayPin,on?HIGH:LOW);
+  if(lastPhysicalCoil!=on&&!relayEvents.push({uptimeMs(),on}))++relayLogOverflows;
+  lastPhysicalCoil=on;
+}
+void serviceRelayLog(){
+  RelayEvent event;
+  for(;;){bool available;{ControlGuard lock;available=relayEvents.pop(event);}if(!available)break;
+    coreLogEvent(event.coil?"coil_energized_nc_open":"coil_deenergized_nc_closed",event.coil?HIGH:LOW,event.at);
+  }
+}
 void applyControl(){
   control.tick(uptimeMs(),coreMaintenance);commsLost=!haveState||uptimeMs()-lastFresh>lossTimeoutMs;
   relayTestRunning=control.test;setPhysicalCoil(control.coil);
@@ -98,7 +111,7 @@ String getStatusJson(){
     ",\"relay_test\":"+String(relayTestRunning?"true":"false")+",\"relay_output_high\":"+String(digitalRead(relayPin)==HIGH?"true":"false")+
     ",\"relay_active_high\":"+String(relayInputLow?"false":"true")+
     ",\"reply_deferred\":"+String(replyDeferred)+",\"reply_sent\":"+String(replySent)+",\"reply_errors\":"+String(replySendErrors)+
-    ",\"rx_packets\":"+String(rxCount)+",\"duplicates\":"+String(duplicates)+",\"auth_rejects\":"+String(authRejects)+
+    ",\"relay_log_overflows\":"+String(relayLogOverflows)+",\"rx_packets\":"+String(rxCount)+",\"duplicates\":"+String(duplicates)+",\"auth_rejects\":"+String(authRejects)+
     ",\"sf\":"+String(LORA_SF)+",\"frequency_mhz\":"+String(LORA_FREQUENCY_MHZ,3)+coreStatusFields()+"}";
 }
 // ACK y desafíos diferidos: conservamos la respuesta al agotar el tiempo de emisión.
@@ -180,13 +193,12 @@ void setup(){
 }
 void loop(){
   if(coreRadioReady){processReceived();serviceReply();managementTick();}
-  coreTickPortal();
+  serviceRelayLog();coreTickPortal();
   const uint64_t radioNow=uptimeMs();
   bool hasRecent=false, lostNow=true, relayNow=false;
   {ControlGuard lock;hasRecent=haveState;lostNow=commsLost;relayNow=relayActive();}
   if(hasRecent&&lostNow&&!loggedLinkLost){loggedLinkLost=true;recordEvent("link_lost");}
   if(hasRecent&&!lostNow&&loggedLinkLost){loggedLinkLost=false;recordEvent("link_restored");}
-  if(relayNow!=loggedRelayActive){loggedRelayActive=relayNow;recordEvent(relayNow?"relay_on":"relay_off");}
   if(!coreMaintenance&&(!coreRadioReady||coreRxRecoveryNeeded))coreRecoverRadio(onRadioReceive,"RX driver error");
   static uint64_t lastScreen=0;uint64_t now=uptimeMs();
   if(now-lastScreen>=1000){lastScreen=now;
