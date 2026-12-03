@@ -13,6 +13,8 @@
 #include <mbedtls/gcm.h>
 #include <mbedtls/hkdf.h>
 #include <esp_ota_ops.h>
+#include <esp_partition.h>
+#include <esp_littlefs.h>
 #include <esp_system.h>
 #include <stddef.h>
 #include <atomic>
@@ -22,24 +24,8 @@
 #include "Portal.h"
 
 // Version shared by the two devices; Arduino-ESP32 core 3.3.2, RadioLib 7.8.1.
-static const char *FW_VERSION = "1.2.4-prototype";
-static const uint32_t PROTOCOL_MAGIC = 0x52414E39UL;
-static const uint8_t PROTOCOL_VERSION = 4;
-static const uint32_t TX_ID = 0x54583031UL;
-static const uint32_t RX_ID = 0x52583031UL;
-static const uint8_t FRAME_HELLO = 1;
-static const uint8_t FRAME_CHALLENGE = 2;
-static const uint8_t FRAME_STATE = 3;
-static const uint8_t FRAME_ACK = 4;
-static const uint8_t FRAME_MAINT = 5;
-static const uint8_t FRAME_CONFIG = 6;
-static const uint8_t ACK_COIL_ON = 0x04;
-static const uint8_t ACK_ACTIVE = 0x08;
-static const uint8_t ACK_MAINTENANCE = 0x10;
-static const uint8_t ACK_CONFIG = 0x20;
-static const uint8_t ACK_REJECTED = 0x40;
-static const uint8_t STATE_SIMULATED = 0x10;
-static const uint8_t ACK_RELAY_ARMED = 0x02;
+static const char *FW_VERSION = "1.3.0-prototype";
+#include "RainProtocol.h"
 
 // Runtime key loaded from NVS; public firmware binaries contain no private key.
 uint8_t PAIR_KEY[32]{};
@@ -58,7 +44,7 @@ static constexpr uint8_t OLED_SCL = 18;
 static constexpr uint8_t OLED_RST = 21;
 static constexpr uint8_t VEXT_CTRL = 36;
 
-static constexpr float LORA_FREQUENCY_MHZ = 868.3f;
+static constexpr float LORA_FREQUENCY_MHZ = 869.525f;
 static constexpr float LORA_BW_KHZ = 125.0f;
 static constexpr uint8_t LORA_SF = 7;
 static constexpr uint8_t LORA_CR = 5;
@@ -66,32 +52,6 @@ static constexpr int8_t LORA_POWER_DBM = 10;
 static constexpr uint8_t LORA_PREAMBLE = 8;
 static constexpr uint8_t LORA_SYNC_WORD = 0x12;
 static constexpr float LORA_TCXO_V = 1.8f;
-
-// Authenticated point-to-point frames; weather data is NOT encrypted.
-struct __attribute__((packed)) RainFrame {
-  uint32_t magic;
-  uint8_t version;
-  uint8_t type;
-  uint8_t wet;
-  uint8_t flags;
-  uint32_t sender;
-  uint32_t boot;
-  uint32_t seq;
-  uint64_t session;
-  uint16_t ao;
-  uint16_t batteryMv;
-  uint32_t ackSeq;
-  uint32_t event;
-  uint64_t echo;
-  uint64_t pulseMs;
-  uint64_t remainingMs;
-  uint32_t config;
-  int16_t peerRssi10;
-  int16_t peerSnr10;
-  uint8_t payload[128];
-  uint8_t tag[16];
-};
-static_assert(sizeof(RainFrame) == 216, "Protocol layout changed");
 
 SX1262 radio = new Module(RADIO_NSS, RADIO_DIO1, RADIO_RST, RADIO_BUSY);
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, OLED_RST, OLED_SCL, OLED_SDA);
@@ -102,6 +62,7 @@ String coreApSsid;
 String coreApPassword;
 String coreCsrfToken;
 bool corePrototype = true;
+bool coreProfileMigrated=false;
 bool coreDisplayEnabled = true;
 std::atomic<bool> coreMaintenance{false};
 bool coreApActive = false;
@@ -115,31 +76,45 @@ uint32_t coreRadioRecoveries=0, coreRadioRecoveryFailures=0,coreRxRearmFailures=
 bool coreRxRecoveryNeeded=false;
 uint64_t coreLastRadioRecoveryMs=0;
 bool coreLogReady=false;
+String coreLogError;
+uint32_t coreLogFailures=0;
 bool coreUtcAvailable=false;
 int64_t coreUtcOffsetMs=0;
 uint8_t coreLogSlot=0;
 static constexpr size_t CORE_LOG_SEGMENT_LIMIT=16384;
 const char *coreLogPath(uint8_t slot){return slot?"/diag1.csv":"/diag0.csv";}
 void coreInitLog(bool filesystemMounted=false){
-  coreLogReady=filesystemMounted || LittleFS.begin(false); // Never format existing data.
-  if(!coreLogReady)return;
+  coreLogReady=filesystemMounted || LittleFS.begin(false,"/littlefs",10,"spiffs"); // Never format existing data.
+  if(!coreLogReady){coreLogError="No se pudo montar LittleFS; inicializa el almacenamiento";return;}
+  coreLogError="";
   Preferences p;if(p.begin("rainlog",true)){coreLogSlot=p.getUChar("slot",0)&1;p.end();}
 }
-void coreLogEvent(const char *event,int32_t value=0){
+void coreLogEvent(const char *event,int32_t value=0,uint64_t eventAt=UINT64_MAX){
   if(!coreLogReady||!event)return;
-  if(!strcmp(event,"sample")||!strcmp(event,"tx")||!strcmp(event,"ack")||!strcmp(event,"radio_ok"))return;
-  uint64_t utc=coreUtcAvailable?(uint64_t)(coreUtcOffsetMs+(int64_t)uptimeMs()):0;
-  String row=(utc?u64(utc):String(""))+","+u64(uptimeMs())+","+coreRole+","+event+","+String(value)+"\n";
+  if(!strcmp(event,"sample")||!strcmp(event,"tx")||!strcmp(event,"radio_ok"))return;
+  if(eventAt==UINT64_MAX)eventAt=uptimeMs();
+  uint64_t utc=coreUtcAvailable?(uint64_t)(coreUtcOffsetMs+(int64_t)eventAt):0;
+  String row=(utc?u64(utc):String(""))+","+u64(eventAt)+","+coreRole+","+event+","+String(value)+"\n";
   File f=LittleFS.open(coreLogPath(coreLogSlot),"a");
-  if(!f)return;
+  if(!f){coreLogError="No se pudo abrir el registro";++coreLogFailures;return;}
   if(f.size()+row.length()>CORE_LOG_SEGMENT_LIMIT){
     f.close();const uint8_t next=coreLogSlot^1;
-    if(LittleFS.exists(coreLogPath(next))&&!LittleFS.remove(coreLogPath(next)))return;
-    Preferences p;if(!p.begin("rainlog",false))return;
-    const bool stored=p.putUChar("slot",next)==1;p.end();if(!stored)return;
-    coreLogSlot=next;f=LittleFS.open(coreLogPath(coreLogSlot),"w");if(!f)return;
+    if(LittleFS.exists(coreLogPath(next))&&!LittleFS.remove(coreLogPath(next))){coreLogError="No se pudo rotar el registro";++coreLogFailures;return;}
+    Preferences p;if(!p.begin("rainlog",false)){coreLogError="NVS no disponible para rotacion";++coreLogFailures;return;}
+    const bool stored=p.putUChar("slot",next)==1;p.end();if(!stored){coreLogError="No se pudo guardar la rotacion";++coreLogFailures;return;}
+    coreLogSlot=next;f=LittleFS.open(coreLogPath(coreLogSlot),"w");if(!f){coreLogError="No se pudo crear el segmento";++coreLogFailures;return;}
   }
-  f.print(row);f.close();
+  if(f.print(row)!=row.length()){coreLogError="Error de escritura LittleFS";++coreLogFailures;}f.close();
+}
+void beforeStorageFormat();
+bool corePrepareLog(){
+  beforeStorageFormat();coreLogReady=false;LittleFS.end();
+  if(!esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_ANY,"spiffs")){
+    coreLogError="Falta la particion spiffs; OTA no modifica la tabla de particiones";++coreLogFailures;return false;
+  }
+  esp_err_t error=esp_littlefs_format("spiffs");
+  if(error!=ESP_OK){coreLogError="LittleFS: "+String(esp_err_to_name(error));++coreLogFailures;return false;}
+  coreInitLog();return coreLogReady;
 }
 size_t coreLogBytes(){if(!coreLogReady)return 0;size_t n=0;for(uint8_t i=0;i<2;++i){File f=LittleFS.open(coreLogPath(i),"r");if(f){n+=f.size();f.close();}}return n;}
 String corePairFingerprint(){
@@ -153,8 +128,16 @@ String corePairFingerprint(){
 uint64_t uptimeMs() { return (uint64_t)esp_timer_get_time() / 1000; }
 uint64_t rtcTimeMs() { timeval t; gettimeofday(&t, nullptr); return (uint64_t)t.tv_sec * 1000 + t.tv_usec / 1000; }
 String u64(uint64_t n) { char b[24]; snprintf(b, sizeof(b), "%llu", (unsigned long long)n); return String(b); }
-RTC_DATA_ATTR rain::Airtime coreAirtime;
-uint64_t coreDutyWaitMs() { return coreAirtime.wait(rtcTimeMs(), coreFrameAirtimeMs); }
+RTC_DATA_ATTR rain::Airtime coreAirtime,coreManagementAirtime;
+constexpr uint32_t RADIO_BUDGET_MS=300000,MANAGEMENT_BUDGET_MS=60000;
+uint32_t coreReadErrors=0,coreAuthErrors=0,coreProtocolErrors=0;
+bool coreRadioReady=false;
+uint64_t coreLastSentMs=0;
+RainFrame coreManagementReply{};bool coreManagementReplyPending=false;
+uint64_t coreManagementReplyReady=0,coreManagementReplyDeadline=0;
+uint64_t managementSession();
+void coreQueueManagementReply(const RainFrame &f){coreManagementReply=f;coreManagementReplyPending=true;coreManagementReplyReady=uptimeMs()+50;coreManagementReplyDeadline=uptimeMs()+60000;}
+uint64_t coreDutyWaitMs() { return coreAirtime.wait(rtcTimeMs(),coreFrameAirtimeMs,RADIO_BUDGET_MS); }
 void recordEvent(const char *event);
 bool coreApPermanent = false;
 bool coreOtaInProgress = false;
@@ -187,6 +170,7 @@ void coreLoadDevice() {
   Preferences p; p.begin("raindevice", true);
   p.getBytes("key",PAIR_KEY,32); corePaired=p.getBytesLength("key")==32;
   corePrototype=p.getBool("prototype",true); coreDisplayEnabled=p.getBool("display",true); p.end();
+  p.begin("raindevice",false);if(p.getUChar("simple",0)!=1){coreProfileMigrated=true;corePrototype=true;p.putBool("prototype",true);p.putUChar("simple",1);}p.end();
   struct Access {char ssid[33];char pass[64];} access{};
   p.begin("rainaccess",true);bool loaded=p.getBytes("access",&access,sizeof(access))==sizeof(access);p.end();
   if(loaded){access.ssid[32]=0;coreApSsid=access.ssid;}memset(&access,0,sizeof(access));
@@ -246,6 +230,7 @@ uint64_t random64() {
 
 bool initRadio(void (*onRx)(void)) {
   SPI.begin(RADIO_SCK, RADIO_MISO, RADIO_MOSI, RADIO_NSS);
+  coreRadioReady=false;
   int16_t rc = radio.begin(LORA_FREQUENCY_MHZ, LORA_BW_KHZ, LORA_SF,
                            LORA_CR, LORA_SYNC_WORD, LORA_POWER_DBM,
                            LORA_PREAMBLE, LORA_TCXO_V);
@@ -254,56 +239,59 @@ bool initRadio(void (*onRx)(void)) {
     return false;
   }
   rc = radio.setDio2AsRfSwitch(true);
-  if (rc != RADIOLIB_ERR_NONE) Serial.printf("RF SWITCH WARNING %d\n", rc);
-  radio.setCRC(2);  // LoRa CRC-16, in addition to HMAC authentication.
-  coreFrameAirtimeMs = (radio.getTimeOnAir(88) + 999) / 1000 + 5;
+  if(rc!=RADIOLIB_ERR_NONE){Serial.printf("RF SWITCH ERROR %d\n",rc);return false;}
+  rc=radio.setCRC(2);if(rc!=RADIOLIB_ERR_NONE)return false;  // LoRa CRC-16, in addition to HMAC authentication.
+  coreFrameAirtimeMs = (radio.getTimeOnAir(48) + 999) / 1000 + 5;
   radio.setPacketReceivedAction(onRx);
   rc = radio.startReceive();
   Serial.printf("Radio RX: %d, SF%u, %.1f MHz\n", rc, LORA_SF, LORA_FREQUENCY_MHZ);
-  return rc == RADIOLIB_ERR_NONE;
+  coreRadioReady=rc==RADIOLIB_ERR_NONE;return coreRadioReady;
 }
 
-int16_t transmitFrame(RainFrame &f, void (*onRx)(void)) {
-  if (!corePaired) return -32001;
-  size_t wireSize=(f.type==7||f.type==8)?sizeof(f):88;
-  uint32_t cost=(radio.getTimeOnAir(wireSize)+999)/1000+5;
-  // Restringir las operaciones de administración: el tráfico de estado y ACK es prioritario.
-  const uint32_t budget=(f.type==7||f.type==8)?6000u:30000u;
-  if (!coreAirtime.spend(rtcTimeMs(), cost, budget)) {
-    ++coreDutyDeferrals; return -32000;
-  }
-  ++coreTxCount;
-  signFrame(f);
-  radio.clearPacketReceivedAction();
-  uint8_t wire[216];memcpy(wire,&f,72);if(wireSize==216)memcpy(wire+72,f.payload,128);memcpy(wire+wireSize-16,f.tag,16);
-  int16_t rc = radio.transmit(wire,wireSize);
+int16_t transmitFrame(RainFrame &f,void (*onRx)(void)){
+  if(!corePaired)return -32001;
+  if(!coreRadioReady)return -32002;
+  uint8_t wire[216];signFrame(f);size_t size=rainwire::encode(f,wire,sizeof(wire));
+  if(!size)return -32003;
+  const uint32_t cost=(radio.getTimeOnAir(size)+999)/1000+5;
+  const uint64_t now=rtcTimeMs();const bool management=f.type==7||f.type==8;
+  if(coreAirtime.wait(now,cost,RADIO_BUDGET_MS)||(management&&coreManagementAirtime.wait(now,cost,MANAGEMENT_BUDGET_MS))){++coreDutyDeferrals;return -32000;}
+  coreAirtime.spend(now,cost,RADIO_BUDGET_MS);
+  if(management)coreManagementAirtime.spend(now,cost,MANAGEMENT_BUDGET_MS);
+  ++coreTxCount;radio.clearPacketReceivedAction();
+  const int16_t rc=radio.transmit(wire,size);coreLastSentMs=uptimeMs();
   radio.setPacketReceivedAction(onRx);
-  int16_t armRc = radio.startReceive();
-  if (armRc != RADIOLIB_ERR_NONE){++coreRxRearmFailures;coreRxRecoveryNeeded=true;Serial.printf("RX REARM ERROR %d\n", armRc);}
-  if (rc != RADIOLIB_ERR_NONE) ++coreTxErrors;
-  return rc == RADIOLIB_ERR_NONE ? armRc : rc;
+  const int16_t arm=radio.startReceive();
+  if(arm!=RADIOLIB_ERR_NONE){++coreRxRearmFailures;coreRxRecoveryNeeded=true;}
+  if(rc!=RADIOLIB_ERR_NONE){++coreTxErrors;coreRxRecoveryNeeded=true;}
+  // Transmission success and RX rearm failure are separate facts: a valid ACK may follow.
+  return rc;
+}
+void coreServiceManagementReply(void (*onRx)(void)){
+  const uint64_t now=uptimeMs();if(!coreManagementReplyPending||now<coreManagementReplyReady)return;
+  if(now>=coreManagementReplyDeadline||coreManagementReply.session!=managementSession()){
+    coreManagementReplyPending=false;coreLogEvent("management_reply_expired");return;
+  }
+  const int rc=transmitFrame(coreManagementReply,onRx);
+  if(rc==RADIOLIB_ERR_NONE)coreManagementReplyPending=false;
+  else coreManagementReplyReady=now+(rc==-32000?1000:500);
 }
 
 bool coreRecoverRadio(void (*onRx)(void),const char *reason){
   const uint64_t now=uptimeMs();
-  if(coreMaintenance||coreOtaInProgress||now-coreLastRadioRecoveryMs<60000ULL)return false;
-  coreLastRadioRecoveryMs=now;
-  ++coreRadioRecoveries;
-  const bool ok=initRadio(onRx);
-  if(!ok)++coreRadioRecoveryFailures;
-  else coreRxRecoveryNeeded=false;
-  coreLogEvent(ok?"radio_recovery_ok":"radio_recovery_error",ok?0:-1);
-  Serial.printf("Radio recovery: %s, result=%d\n",reason?reason:"unknown",ok);
-  return ok;
+  if(coreMaintenance||coreOtaInProgress||(coreLastRadioRecoveryMs&&now-coreLastRadioRecoveryMs<5000))return false;
+  coreLastRadioRecoveryMs=now;++coreRadioRecoveries;
+  bool ok=initRadio(onRx);if(!ok)++coreRadioRecoveryFailures;else coreRxRecoveryNeeded=false;
+  coreLogEvent(ok?"radio_recovery_ok":"radio_recovery_error");
+  Serial.printf("Radio recovery %s: %d\n",reason,ok);return ok;
 }
-bool readFrame(RainFrame &f) {
-  size_t length=radio.getPacketLength();uint8_t wire[255];
-  if(length!=88&&length!=216){if(length<=255)radio.readData(wire,length);else radio.standby();return false;}
-  if(radio.readData(wire,length)!=RADIOLIB_ERR_NONE)return false;
-  memset(&f,0,sizeof(f));memcpy(&f,wire,72);
-  if((f.type==7||f.type==8)!=(length==216))return false;
-  if(length==216)memcpy(f.payload,wire+72,128);
-  memcpy(f.tag,wire+length-16,16);return validFrame(f);
+bool readFrame(RainFrame &f){
+  uint8_t wire[255];size_t length=radio.getPacketLength();
+  if(!length||length>sizeof(wire)){++coreProtocolErrors;radio.standby();return false;}
+  if(radio.readData(wire,length)!=RADIOLIB_ERR_NONE){++coreReadErrors;return false;}
+  if(!rainwire::decode(wire,length,f)){++coreProtocolErrors;return false;}
+  if(!validFrame(f)){++coreAuthErrors;return false;}
+  return true;
 }
 
 void coreWakeDisplay(uint32_t durationMs) {
@@ -435,11 +423,9 @@ void coreConfigureWeb() {
   managementRoutes();
   web.on("/logs/prepare",HTTP_POST,[](){
     if(!corePostAllowed())return;
-    if(coreLogReady){web.send(409,"text/plain","Memoria ya preparada");return;}
-    if(web.arg("confirm")!="BORRAR MEMORIA"){web.send(400,"text/plain","Confirmación requerida: BORRAR MEMORIA");return;}
-    const bool ok=LittleFS.format();
-    if(ok)coreInitLog();
-    web.send(coreLogReady?200:500,"text/plain",coreLogReady?"Memoria preparada. Reiniciando":"Error al preparar memoria");
+    if(web.arg("confirm")!="1"){web.send(400,"text/plain","Confirma la inicializacion en el dialogo");return;}
+    corePrepareLog();
+    web.send(coreLogReady?200:500,"text/plain",coreLogReady?"Memoria preparada. Reiniciando":coreLogError);
     if(coreLogReady)coreRebootAtMs=millis()+1500;
   });
   web.on("/time",HTTP_POST,[](){
@@ -603,7 +589,7 @@ String coreStatusFields() {
     ",\"pair_fingerprint\":\""+corePairFingerprint()+"\""+
     ",\"radio_recoveries\":"+String(coreRadioRecoveries)+",\"radio_recovery_errors\":"+String(coreRadioRecoveryFailures)+
     ",\"rx_rearm_failures\":"+String(coreRxRearmFailures)+",\"rx_recovery_needed\":"+String(coreRxRecoveryNeeded?"true":"false")+
-    ",\"log_enabled\":"+String(coreLogReady?"true":"false")+",\"log_bytes\":"+String(coreLogBytes())+
+    ",\"storage_error\":\""+coreLogError+"\",\"storage_failures\":"+String(coreLogFailures)+",\"radio_read_errors\":"+String(coreReadErrors)+",\"radio_auth_errors\":"+String(coreAuthErrors)+",\"radio_protocol_errors\":"+String(coreProtocolErrors)+",\"radio_ready\":"+String(coreRadioReady?"true":"false")+",\"airtime_limit_ms\":"+String(RADIO_BUDGET_MS)+",\"log_enabled\":"+String(coreLogReady?"true":"false")+",\"log_bytes\":"+String(coreLogBytes())+
     ",\"tx_errors\":" + String(coreTxErrors) +
     ",\"duty_deferrals\":" + String(coreDutyDeferrals);
 }

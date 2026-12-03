@@ -19,7 +19,7 @@ uint16_t analogRain=4095, rainOnThreshold=3500, rainOffThreshold=3900, batteryMv
 int doLevel=-1, batteryGate=0;
 rain::SensorInput sensorInput;
 uint32_t pendingSensorRevision=0;
-uint32_t testSampleMs=50, confirmMs=0, heartbeatMs=30000, sleepMs=120000;
+uint32_t testSampleMs=50, confirmMs=0, heartbeatMs=5000, sleepMs=120000;
 bool doWakeEnabled=false, resumed=false;
 rain::PendingRain rainEvent;
 uint64_t lastSample=0, lastTx=0, lastAck=0, nextSend=0, ackStart=0, lastScreen=0;
@@ -27,6 +27,8 @@ uint32_t helloBackoff=2000, attempts=0, sentStates=0, ackedStates=0, retries=0, 
 float lastRssi=-150, lastSnr=-20, remoteRssi=-150, remoteSnr=-20;
 uint64_t lastRtt=0, txStarted=0;
 RainFrame pendingFrame{}, receiver{};
+rain::Queue<RainFrame,16> stateQueue;
+uint32_t stateQueueOverflows=0;
 bool pending=false, awaitingAck=false, rxKnown=false,receiverSimulated=false;
 bool configPending=false, resetPending=false;
 bool forceStateAfterAck=false, remoteRelayActive=false;
@@ -52,7 +54,7 @@ bool saveEvent() {
   Preferences p;
   bool ok=p.begin("rainevent",false);
   if(ok){ok=p.putULong64("state",((uint64_t)rainEvent.id<<1)|(rainEvent.pending?1:0))==8;p.end();}
-  if(!ok){coreMaintenance=true;recordError="Error al guardar evento; reiniciar";}
+  if(!ok){recordError="Error al guardar evento; reiniciar";}
   return ok;
 }
 String recordFilename() {
@@ -87,6 +89,7 @@ void recordEvent(const char *event) {
   if(recordFile.print(line)!=line.length()) {recordError="Error de escritura";recordFile.close();recording=false;return;}
   ++recordRows; recordFile.flush();
 }
+void beforeStorageFormat(){if(recording){recordFile.close();recording=false;}fsReady=false;}
 void beforeOta() {
   if(recording){recordEvent("record_stop_ota");recordFile.close();recording=false;}
   // Informative only: RX applies its configured link-loss policy if updates stop.
@@ -110,24 +113,23 @@ void loadSettings() {
   Preferences p;p.begin("rainsensor",true);rainOnThreshold=p.getUShort("on",3500);rainOffThreshold=p.getUShort("off",3900);p.end();
   if(rainOnThreshold>3900 || rainOffThreshold>4095 || rainOffThreshold<=rainOnThreshold){rainOnThreshold=3500;rainOffThreshold=3900;}
   p.begin("rainmode",true);testSampleMs=p.getUInt("sample",50);sleepMs=p.getUInt("sleep",120)*1000;
-  heartbeatMs=p.getUInt("heartbeat",30)*1000;confirmMs=p.getUInt("confirm",0);doWakeEnabled=p.getBool("dowake",false);p.end();
+  heartbeatMs=p.getUInt("heartbeat",5)*1000;confirmMs=p.getUInt("confirm",0);doWakeEnabled=p.getBool("dowake",false);p.end();
   testSampleMs=constrain(testSampleMs,10UL,60000UL);sleepMs=constrain(sleepMs,1000UL,86400000UL);
   heartbeatMs=constrain(heartbeatMs,1000UL,86400000UL);confirmMs=constrain(confirmMs,0UL,60000UL);
   p.begin("rainop",true);Operational saved{};bool has=p.getBytes("settings",&saved,sizeof(saved))==sizeof(saved);p.end();
   if(has){testSampleMs=saved.sampleMs;confirmMs=saved.confirmMs;heartbeatMs=saved.heartbeatMs;sleepMs=saved.sleepMs;rainOnThreshold=saved.on;rainOffThreshold=saved.off;doWakeEnabled=saved.doWake;}
+  if(coreProfileMigrated){heartbeatMs=5000;p.begin("rainmode",false);p.putUInt("heartbeat",5);p.end();if(has){saved.heartbeatMs=5000;p.begin("rainop",false);p.putBytes("settings",&saved,sizeof(saved));p.end();}}
+  p.begin("raininput",true);if(corePrototype){sensorInput.manual=false;uint8_t mode[2]{};if(p.getBytes("mode",mode,2)==2&&mode[0]<=1&&mode[1]<=1){sensorInput.manual=mode[0];sensorInput.value=mode[1];}}p.end();
   p.begin("rainevent",true);uint64_t state=p.getULong64("state",0);rainEvent.id=state>>1;rainEvent.pending=state&1;p.end();
 }
-void queueState() {
-  // Do not mutate an in-flight packet. The current state is queued after its ACK.
-  if(pending || awaitingAck)return;
-  pendingFrame=newFrame(FRAME_STATE,TX_ID,senderBoot,++txSequence,sessionId);
-  pendingSensorRevision=sensorInput.revision;pendingFrame.echo=pendingSensorRevision;
-  pendingFrame.wet=wetNow();pendingFrame.ao=analogRain;pendingFrame.batteryMv=batteryMv;
-  pendingFrame.event=rainEvent.pending?rainEvent.id:0;
-  pendingFrame.ackSeq=((corePrototype?heartbeatMs:sleepMs)+999)/1000;
-  if(!corePrototype)pendingFrame.flags|=4;
-  if(sensorInput.manual)pendingFrame.flags|=STATE_SIMULATED;
-  pending=true;attempts=0;nextSend=uptimeMs();
+bool queueState(){
+  if(pending&&stateQueue.count==16){++stateQueueOverflows;forceStateAfterAck=true;recordEvent("state_queue_full");return false;}
+  RainFrame f=newFrame(FRAME_STATE,TX_ID,senderBoot,++txSequence,sessionId);
+  f.echo=sensorInput.revision;f.wet=wetNow();f.ao=analogRain;f.batteryMv=batteryMv;
+  f.event=rainEvent.pending?rainEvent.id:0;f.ackSeq=((corePrototype?heartbeatMs:sleepMs)+999)/1000;
+  if(!corePrototype)f.flags|=4;if(sensorInput.manual)f.flags|=STATE_SIMULATED;
+  if(pending)return stateQueue.push(f);
+  pendingFrame=f;pendingSensorRevision=f.echo;pending=true;attempts=0;nextSend=uptimeMs();return true;
 }
 void latchRainEvent() {
   // A single outstanding latch is sufficient for an activation; later episodes coalesce until delivery.
@@ -141,10 +143,19 @@ void updateSensor(bool immediate=false,bool report=true) {
   detector.sample(analogRain,rainOnThreshold,rainOffThreshold,now,corePrototype?0:confirmMs);
   if(report&&oldWet!=wetNow()) {sensorStateSinceMs=now;if(wetNow())latchRainEvent();recordEvent("sensor_change");queueState();}
 }
+bool saveSensorMode(){
+  struct {uint8_t manual,wet;} saved{(uint8_t)sensorInput.manual,(uint8_t)sensorInput.value};
+  Preferences p;if(!p.begin("raininput",false))return false;
+  bool ok=p.putBytes("mode",&saved,sizeof(saved))==sizeof(saved);p.end();return ok;
+}
 // Shared by the local web portal and encrypted RX -> TX LoRa commands.
 bool applyManualSelection(uint8_t command) {
+  if(pending&&stateQueue.count==16){manualFeedback="Cola llena; espera la confirmacion";mgRejectReason=manualFeedback;return false;}
   const bool previous=wetNow();
-  if(!sensorInput.select(command,corePrototype,detector.wet))return false;
+  rain::SensorInput before=sensorInput;
+  if(corePrototype&&(command==rain::MANUAL_WET||command==rain::MANUAL_DRY)&&!sensorInput.manual)sensorInput.select(rain::MANUAL,true,detector.wet);
+  if(!sensorInput.select(command,corePrototype,detector.wet)){mgRejectReason="Requiere modo Prototipo en el emisor";return false;}
+  if(!saveSensorMode()){sensorInput=before;manualFeedback="Error al guardar el modo del sensor";mgRejectReason=manualFeedback;return false;}
   if(command==rain::PHYSICAL) {
     // Start a fresh physical decision; a manual episode must not retain old hysteresis.
     detector={};updateSensor(true,false);
@@ -152,7 +163,7 @@ bool applyManualSelection(uint8_t command) {
   manualFeedback="Esperando ACK del receptor";
   if(previous!=wetNow())sensorStateSinceMs=uptimeMs();
   if(!previous&&wetNow())latchRainEvent();
-  if(pending||awaitingAck)forceStateAfterAck=true;else queueState();
+  queueState();
   const char *event=command==rain::MANUAL?"sensor_manual":command==rain::PHYSICAL?"sensor_physical":
     command==rain::MANUAL_WET?"manual_wet":"manual_dry";
   recordEvent(event);
@@ -171,21 +182,21 @@ String roleControlsHtml() {
     "<button data-command='/simulate' data-value='dry' id='manualDry'>Enviar SECO</button>"
     "<button data-command='/simulate' data-value='sensor' id='manualDisable'>Usar sensor físico</button></div>"
     "<p id='manualModeState' role='status'>Leyendo modo...</p>"
-    "<small>Solo en prototipo. Primero desactiva el sensor: las órdenes MOJADO/SECO se enviarán por LoRa y se confirmarán mediante ACK. "
+    "<small>Solo en prototipo. MOJADO/SECO activan el modo manual: las órdenes MOJADO/SECO se enviarán por LoRa y se confirmarán mediante ACK. "
     "El origen seleccionado se indica en la telemetría.</small></section>");
   s+=F("<dialog id='replaceRecord'><h2>Grabación anterior</h2><p>Descarga el archivo anterior antes de sustituirlo.</p>"
     "<div class='actions'><a class='button' href='/record.csv' download>Descargar anterior</a>"
     "<button id='confirmRecord'>Sustituir y grabar</button><button id='cancelRecord'>Cancelar</button></div></dialog>"
     "<details id='memorySettings'><summary>Memoria de grabación</summary><form action='/record/prepare' data-save>"
     "<p class='hint'>Solo si aparece memoria no preparada. Formatear elimina cualquier grabación de esta partición. "
-    "No cambia la configuración ni la clave.</p><label>Escribe BORRAR MEMORIA<input name='confirm' required></label><button>Preparar memoria</button></form></details>");
+    "No cambia la configuración ni la clave.</p><label>Inicializar registros<input name='confirm' type='hidden' value='1'></label><button>Preparar memoria</button></form></details>");
   s+=pulseControls();
   s+=F("<details id='sensorSettings'><summary>Sensor y envío</summary><form action='/settings' data-save><div class='grid'>"
     "<label>Mojado si AO ≤<input name='on' type='number' min='0' max='3900' value='3500' required></label>"
     "<label>Seco si AO ≥<input name='off' type='number' min='1' max='4095' value='3900' required></label>"
     "<label>Lectura despierto (ms)<input name='sample' type='number' min='10' max='60000' value='50' required></label>"
     "<label>Confirmación producción (ms)<input name='confirm_ms' type='number' min='0' max='60000' value='0' required></label>"
-    "<label>Telemetría prototipo (ms)<input name='heartbeat' type='number' min='1' max='86400000' value='30000' required></label>"
+    "<label>Telemetría prototipo (ms)<input name='heartbeat' type='number' min='1' max='86400000' value='5000' required></label>"
     "<label>Sueño producción (ms)<input name='sleep' type='number' min='1' max='86400000' value='120000' required></label>"
     "<label>Despertar DO=LOW<select name='dowake'><option value='0'>Desactivado</option><option value='1'>Activado tras validar</option></select></label></div>"
     "<p id='sensorLive' role='status'></p><details class='help'><summary>i</summary><p>AO es un ADC de 0 a 4095; DO es el comparador digital. La histéresis usa umbrales distintos para evitar cambios continuos. Ajusta observando seco y mojado. Confirmar exige mantener la condición durante el tiempo configurado; el sueño retrasa la detección.</p></details>"
@@ -208,26 +219,24 @@ void configureRoleRoutes() {
     if(!corePostAllowed())return;if(!corePrototype){web.send(409,"text/plain","Solo en prototipo");return;}
     String value=web.arg("value");int command=value=="off"?0:value=="wet"?1:value=="dry"?2:value=="sensor"?3:-1;
     if(command<0){web.send(400,"text/plain","Orden invalida");return;}
-    if(!applyManualSelection(command)){web.send(409,"text/plain","Activa el modo Prototipo y desactiva el sensor antes de enviar MOJADO/SECO");return;}
+    if(!applyManualSelection(command)){web.send(409,"text/plain",manualFeedback);return;}
     web.send(202,"text/plain",sensorInput.manual?"Orden manual pendiente de ACK LoRa":"Sensor fisico habilitado");
   });
   web.on("/receiver",HTTP_POST,[](){
-    if(!corePostAllowed())return;uint64_t policy,loss,armed,polarity,seconds,duration,contact,input_low,pin;
-    if(!readUnsigned("policy",policy)||!readUnsigned("loss",loss)||!readUnsigned("armed",armed)||!readUnsigned("loss_seconds",seconds)||!readUnsigned("polarity",polarity)||
-       !readUnsigned("contact",contact)||!readUnsigned("input_low",input_low)||!readUnsigned("pin",pin)||!readDuration(duration)||policy>2||loss>2||armed>1||polarity>1||contact>1||input_low>1||(pin!=2&&pin!=5)||seconds<1||seconds>UINT32_MAX/1000||
-       (armed&&web.arg("confirm")!="ARMAR")){web.send(400,"text/plain","Configuracion invalida o falta ARMAR");return;}
-    if(configPending||resetPending){web.send(409,"text/plain","Ya hay una orden pendiente");return;}
-    requestedConfig=armed|(policy<<1)|(loss<<3)|(polarity<<6)|(contact<<7)|(input_low<<8)|((pin==2?1UL:0UL)<<9);requestedPulseMs=duration;requestedLossSeconds=seconds;configPending=true;commandResult="Pendiente";
-    recordEvent("receiver_config_queued");web.send(202,"text/plain","Configuracion en cola. Comprueba config_pending hasta confirmacion.");
+    if(!corePostAllowed())return;uint64_t enabled,follow,policy,loss,seconds,duration;
+    if(!readUnsigned("armed",enabled)||!readUnsigned("follow",follow)||!readUnsigned("policy",policy)||!readUnsigned("loss",loss)||!readUnsigned("loss_seconds",seconds)||!readDuration(duration)||enabled>1||follow>1||policy>2||loss>2||seconds<1||seconds>UINT32_MAX/1000){web.send(400,"text/plain","Configuracion invalida");return;}
+    uint32_t config=enabled|(policy<<1)|(loss<<3)|64|128|(follow<<10);
+    if(!managementQueueReceiver(config,duration,seconds*1000)){web.send(409,"text/plain","Hay otra operacion de administracion pendiente");return;}
+    configPending=true;commandResult="Pendiente de confirmacion del receptor";web.send(202,"text/plain",commandResult);
   });
-  web.on("/reset-activation",HTTP_POST,[](){if(!corePostAllowed())return;if(configPending||resetPending){web.send(409,"text/plain","Orden pendiente");return;}
-    resetPending=true;commandResult="Pendiente";recordEvent("reset_queued");web.send(202,"text/plain","Rearme en cola; requiere seco y enlace vigente en receptor");});
-  web.on("/record/prepare",HTTP_POST,[](){
-    if(!corePostAllowed())return;
-    if(recording||fsReady||web.arg("confirm")!="BORRAR MEMORIA"){web.send(409,"text/plain","Memoria disponible, ocupada o confirmacion incorrecta");return;}
-    fsReady=LittleFS.format()&&LittleFS.begin(false);
-    if(fsReady){recordError="";recordStartIso="";recordRows=0;recordElapsed=0;}
-    web.send(fsReady?200:500,"text/plain",fsReady?"Memoria preparada":"No se pudo preparar la particion LittleFS");
+  web.on("/relay-test",HTTP_POST,[](){if(!corePostAllowed())return;String value=web.arg("value");
+    if(value!="on"&&value!="off"){web.send(400,"text/plain","Orden invalida");return;}
+    ManagementData d{};d.kind=5;d.bytes[0]=value=="on";bool ok=managementQueue(d);
+    web.send(ok?202:409,"text/plain",ok?"Prueba pendiente de confirmacion LoRa":"Operacion remota pendiente");});
+  web.on("/record/prepare",HTTP_POST,[](){if(!corePostAllowed())return;
+    if(web.arg("confirm")!="1"){web.send(400,"text/plain","Confirma inicializar el almacenamiento");return;}
+    fsReady=corePrepareLog();recordRows=0;recordElapsed=0;recordError=coreLogError;
+    web.send(fsReady?200:500,"text/plain",fsReady?"Memoria preparada":coreLogError);
   });
   web.on("/record/start",HTTP_POST,[](){
     if(!corePostAllowed())return;if(!fsReady||!corePrototype){web.send(409,"text/plain","Grabacion requiere memoria disponible y modo prototipo");return;}
@@ -248,7 +257,7 @@ void configureRoleRoutes() {
   });
 }
 String getStatusJson() {
-  String s="{\"role\":\"TX\",\"version\":\""+String(FW_VERSION)+"\",\"wet\":"+String(wetNow()?"true":"false")+
+  String s="{\"boot_id\":"+String(senderBoot)+",\"role\":\"TX\",\"version\":\""+String(FW_VERSION)+"\",\"wet\":"+String(wetNow()?"true":"false")+
     ",\"simulated\":"+String(sensorInput.manual?"true":"false")+",\"sensor_mode\":\""+String(sensorInput.manual?"manual":"physical")+"\""+
     ",\"state_age_ms\":\""+u64(sensorStateSinceMs?uptimeMs()-sensorStateSinceMs:0)+"\""+
     ",\"manual_pending\":"+String(sensorInput.pending?"true":"false")+",\"manual_feedback\":\""+manualFeedback+"\""+
@@ -258,33 +267,37 @@ String getStatusJson() {
     ",\"ack_age_ms\":"+(lastAck?u64(uptimeMs()-lastAck):String("null"))+",\"rssi_dbm\":"+String(lastRssi,1)+",\"snr_db\":"+String(lastSnr,1)+
     ",\"rx_rssi_dbm\":"+String(remoteRssi,1)+",\"rx_snr_db\":"+String(remoteSnr,1)+",\"rtt_ms\":\""+u64(lastRtt)+"\""+
     ",\"acked_states\":"+String(ackedStates)+",\"sent_states\":"+String(sentStates)+",\"retries\":"+String(retries)+",\"ack_timeouts\":"+String(ackTimeouts)+
-    ",\"auth_rejects\":"+String(authRejects)+",\"event_pending\":"+String(rainEvent.pending?"true":"false")+
+    ",\"state_queue_depth\":"+String(stateQueue.count)+",\"state_queue_overflows\":"+String(stateQueueOverflows)+",\"auth_rejects\":"+String(authRejects)+",\"event_pending\":"+String(rainEvent.pending?"true":"false")+
     ",\"config_pending\":"+String(configPending||resetPending?"true":"false")+",\"rx_known\":"+String(rxKnown?"true":"false")+
     ",\"rx_simulated\":"+String(receiverSimulated?"true":"false")+",\"rx_wet\":"+String(receiver.wet?"true":"false")+
     ",\"rx_active\":"+String(receiver.flags&ACK_ACTIVE?"true":"false")+
     ",\"rx_armed\":"+String(receiver.flags&ACK_RELAY_ARMED?"true":"false")+",\"rx_coil\":"+String(receiver.flags&ACK_COIL_ON?"true":"false")+
     ",\"rx_maintenance\":"+String(receiver.flags&ACK_MAINTENANCE?"true":"false")+",\"rx_restored\":"+String(receiver.config&32?"true":"false")+
     ",\"remaining_ms\":\""+u64(receiver.remainingMs)+"\",\"pulse_ms\":\""+u64(receiver.pulseMs)+"\""+
-    ",\"contact_nc\":"+String(receiver.config&128?"true":"false")+
-    ",\"relay_input_low\":"+String(receiver.config&256?"true":"false")+",\"relay_pin\":"+String(receiver.config&512?2:5)+
+    ",\"contact_nc\":"+String("true")+
+    ",\"relay_input_low\":"+String("true")+",\"relay_pin\":"+String(receiver.config&512?2:5)+
     ",\"polarity\":"+String(receiver.config&64?1:0)+",\"command_result\":\""+commandResult+"\""+
-    ",\"policy\":"+String((receiver.config>>1)&3)+",\"loss\":"+String((receiver.config>>3)&3)+",\"loss_seconds\":"+u64(receiver.echo/1000)+
+    ",\"follow\":"+String(receiver.config&1024?1:0)+",\"policy\":"+String((receiver.config>>1)&3)+",\"loss\":"+String((receiver.config>>3)&3)+",\"loss_seconds\":"+u64(receiver.echo/1000)+
     ",\"on\":"+String(rainOnThreshold)+",\"off\":"+String(rainOffThreshold)+",\"sample\":"+String(testSampleMs)+",\"confirm_ms\":"+String(confirmMs)+
     ",\"heartbeat\":"+String(heartbeatMs)+",\"sleep\":"+String(sleepMs)+",\"dowake\":"+String(doWakeEnabled?1:0)+
     ",\"recording\":"+String(recording?"true":"false")+",\"record_elapsed_ms\":\""+u64(recording?uptimeMs()-recordStarted:recordElapsed)+"\""+
     ",\"record_start_utc\":\""+recordStartIso+"\",\"record_capacity_bytes\":"+String(RECORD_LIMIT)+",\"filesystem_ready\":"+String(fsReady?"true":"false")+
     ",\"record_rows\":"+String(recordRows)+",\"record_error\":\""+recordError+"\""+
-    ",\"sf\":"+String(LORA_SF)+",\"frequency_mhz\":"+String(LORA_FREQUENCY_MHZ,1)+coreStatusFields()+"}";
+    ",\"sf\":"+String(LORA_SF)+",\"frequency_mhz\":"+String(LORA_FREQUENCY_MHZ,3)+coreStatusFields()+"}";
   return s;
 }
 void processReceived() {
   if(!rxInterrupt)return;rxInterrupt=false;RainFrame f{};
-  if(!readFrame(f)){++authRejects;radio.startReceive();recordEvent("invalid_frame");return;}
+  uint32_t authBefore=coreAuthErrors;
+  if(!readFrame(f)){if(coreAuthErrors!=authBefore)++authRejects;radio.startReceive();recordEvent(coreAuthErrors!=authBefore?"authentication_error":"radio_frame_error");return;}
   if(managementProcess(f)){radio.startReceive();return;}
   if(f.sender!=RX_ID){radio.startReceive();return;}
-  if(f.type==FRAME_CHALLENGE&&f.session&&f.echo==helloNonce){
-    if(sessionId!=f.session){sessionId=f.session;pending=false;awaitingAck=false;queueState();recordEvent("session_ready");}
-  }else if(f.type==FRAME_ACK&&sessionId&&f.session==sessionId&&f.ackSeq==pendingFrame.seq&&awaitingAck){
+  if(f.type==FRAME_RESYNC&&pending&&f.ackSeq==pendingFrame.seq&&f.echo==senderBoot){
+    sessionId=0;helloNonce=random64();if(!helloNonce)helloNonce=1;awaitingAck=false;attempts=0;
+    helloBackoff=2000;nextSend=uptimeMs()+50;recordEvent("peer_session_reset");
+  }else if(f.type==FRAME_CHALLENGE&&f.session&&f.echo==helloNonce){
+    if(sessionId!=f.session){sessionId=f.session;awaitingAck=false;attempts=0;if(!pending)queueState();nextSend=uptimeMs();recordEvent("session_ready");}
+  }else if(f.type==FRAME_ACK&&sessionId&&f.session==sessionId&&f.ackSeq==pendingFrame.seq&&pending&&attempts>0){
     lastRssi=radio.getRSSI();lastSnr=radio.getSNR();remoteRssi=f.peerRssi10/10.0f;remoteSnr=f.peerSnr10/10.0f;
     const bool firstReceiverState=!rxKnown;
     lastAck=uptimeMs();lastRtt=lastAck-txStarted;receiver=f;rxKnown=true;
@@ -300,37 +313,31 @@ void processReceived() {
       }else if(f.flags&ACK_REJECTED){manualFeedback="Rechazada por el receptor";recordEvent("sensor_command_rejected");}
 
     }else if(f.flags&(ACK_CONFIG|ACK_REJECTED)){
-      configPending=false;resetPending=false;commandResult=f.flags&ACK_CONFIG?"Confirmada":"Rechazada por el receptor";
+      configPending=false;resetPending=false;commandResult=f.flags&ACK_CONFIG?"Confirmada":f.flags&ACK_STORAGE_ERROR?"Error al guardar configuracion en RX":f.flags&ACK_MAINTENANCE?"RX en mantenimiento":"Configuracion rechazada por RX";
       recordEvent(f.flags&ACK_CONFIG?"receiver_config_confirmed":"receiver_command_rejected");
     }
     pending=false;awaitingAck=false;helloBackoff=2000;recordEvent("ack");
-    bool refreshState=forceStateAfterAck || (pendingFrame.type==FRAME_STATE &&
-      (pendingFrame.wet!=wetNow()||pendingFrame.event!=(rainEvent.pending?rainEvent.id:0)||bool(pendingFrame.flags&STATE_SIMULATED)!=(sensorInput.manual)));
-    forceStateAfterAck=false;
-    if(refreshState)queueState();
+    if(stateQueue.pop(pendingFrame)){
+      pending=true;pendingSensorRevision=pendingFrame.echo;attempts=0;nextSend=uptimeMs()+250;
+    }else if(forceStateAfterAck){forceStateAfterAck=false;queueState();}
+
   }
   radio.startReceive();
 }
 void serviceRadio() {
-  if(coreMaintenance)return;uint64_t now=uptimeMs();
+  if(coreMaintenance||!coreRadioReady)return;uint64_t now=uptimeMs();
   if(awaitingAck&&now-ackStart>=ACK_TIMEOUT_MS){awaitingAck=false;++ackTimeouts;nextSend=now+350;recordEvent("ack_timeout");}
   if(awaitingAck||now<nextSend)return;
-  uint64_t duty=coreDutyWaitMs();if(duty){nextSend=now+duty;return;}
   if(!sessionId){
     auto f=newFrame(FRAME_HELLO,TX_ID,senderBoot,0,helloNonce);
     int16_t rc=transmitFrame(f,onRadioReceive);recordEvent(rc==RADIOLIB_ERR_NONE?"hello":"hello_error");
-    nextSend=now+helloBackoff;helloBackoff=constrain(helloBackoff*2,2000UL,30000UL);return;
-  }
-  if(!pending&&(configPending||resetPending)){
-    pendingFrame=newFrame(FRAME_CONFIG,TX_ID,senderBoot,++txSequence,sessionId);
-    pendingFrame.config=requestedConfig;pendingFrame.pulseMs=requestedPulseMs;pendingFrame.echo=(uint64_t)requestedLossSeconds*1000;
-    pendingFrame.flags=resetPending?1:0;pending=true;attempts=0;
+    nextSend=now+helloBackoff;helloBackoff=corePrototype?2000:constrain(helloBackoff*2,2000UL,30000UL);return;
   }
   if(!pending&&now-lastTx>=(uint64_t)heartbeatMs)queueState();
   if(!pending)return;
   if(attempts>=5){
     sessionId=0;helloNonce=random64();if(!helloNonce)helloNonce=1;
-    pending=false;awaitingAck=false;nextSend=now+500;helloBackoff=2000;
+    awaitingAck=false;attempts=0;nextSend=now+500;helloBackoff=2000;
     recordEvent("session_retry");return;
   }
   pendingFrame.session=sessionId;txStarted=uptimeMs();int16_t rc=transmitFrame(pendingFrame,onRadioReceive);
@@ -340,47 +347,39 @@ void serviceRadio() {
   if(rc==RADIOLIB_ERR_NONE){awaitingAck=true;ackStart=uptimeMs();}else nextSend=now+400;
 }
 void setup() {
-  Serial.begin(115200);coreRole="TX";coreLoadDevice();loadSettings();coreInitDisplay();managementOnRx=onRadioReceive;managementApplyTest=applyManualSelection;
+  Serial.begin(115200);coreRole="TX";coreLoadDevice();loadSettings();coreInitDisplay();managementOnRx=onRadioReceive;managementApplyTest=applyManualSelection;managementReceiverResult=receiverConfigResult;
   pinMode(PIN_RAIN_AO,INPUT);pinMode(PIN_RAIN_DO,INPUT_PULLUP);analogReadResolution(12);analogSetPinAttenuation(PIN_RAIN_AO,ADC_11db);
   auto cause=esp_sleep_get_wakeup_cause();resumed=savedSignature==RTC_SIGNATURE&&(cause==ESP_SLEEP_WAKEUP_TIMER||cause==ESP_SLEEP_WAKEUP_EXT1);
   senderBoot=resumed?savedBoot:esp_random();txSequence=resumed?savedSeq:0;sessionId=resumed?savedSession:0;
   managementOwnBoot=senderBoot;helloNonce=random64();if(!helloNonce)helloNonce=1;
   detector.wet=resumed?savedWet:false;detector.candidate=detector.wet;
-  if(!initRadio(onRadioReceive)){coreScreen("ERROR RADIO","Reiniciar para probar","","","","");while(true)delay(1000);}
+  initRadio(onRadioReceive);
   // Never format an existing filesystem automatically. The portal requires explicit confirmation.
-  fsReady=!resumed&&LittleFS.begin(false);if(!fsReady&&!resumed)recordError="Memoria no preparada";
+  fsReady=!resumed&&LittleFS.begin(false,"/littlefs",10,"spiffs");if(!fsReady&&!resumed)recordError="Memoria no preparada";
   if(!resumed)coreInitLog(fsReady);
   if(fsReady&&LittleFS.exists("/experiment.csv")){
     File f=LittleFS.open("/experiment.csv","r");bool header=true;while(f.available()){String row=f.readStringUntil('\n');if(header){header=false;continue;}int comma=row.indexOf(','),end=row.indexOf(',',comma+1);uint64_t elapsed;
       if(comma>0&&end>comma&&validIso(row.substring(0,comma))&&rain::decimal(row.substring(comma+1,end).c_str(),elapsed)){recordStartIso=row.substring(0,comma);recordElapsed=elapsed;++recordRows;}}f.close();
   }
+  if(!resumed)coreLogEvent("boot",(int32_t)senderBoot);
   updateSensor(true);sensorStateSinceMs=uptimeMs();readBattery();
   if(!resumed)coreStartPortal(false);if(sessionId)queueState();nextSend=uptimeMs();
 }
 void loop() {
-  coreTickPortal();coreTickDisplay(false);processReceived();
+  coreTickDisplay(false);if(coreRadioReady)processReceived();
   static bool previousPrototype=corePrototype;
-  if(previousPrototype&&!corePrototype){bool old=wetNow();sensorInput.manual=false;sensorInput.pending=true;++sensorInput.revision;manualFeedback="Sensor fisico: esperando ACK";detector={};
+  if(previousPrototype&&!corePrototype){bool old=wetNow();sensorInput.manual=false;saveSensorMode();sensorInput.pending=true;++sensorInput.revision;manualFeedback="Sensor fisico: esperando ACK";detector={};
     updateSensor(true,false);if(old!=wetNow())sensorStateSinceMs=uptimeMs();if(!old&&wetNow())latchRainEvent();
     recordEvent("sensor_physical_production");if(recording){recordEvent("record_stop_mode");recordFile.close();recording=false;}
-    if(pending||awaitingAck)forceStateAfterAck=true;else queueState();}
+    queueState();}
   previousPrototype=corePrototype;
-  if(!coreMaintenance)updateSensor();serviceRadio();managementTick();
+  if(!coreMaintenance)updateSensor();serviceRadio();managementTick();coreTickPortal();
   uint64_t now=uptimeMs();static uint64_t lastBattery=0;
   const bool linkCurrent=linkOk();
   if(linkCurrent!=previousLinkOk){previousLinkOk=linkCurrent;
     if(lastAck)recordEvent(linkCurrent?"link_restored":"link_lost");
   }
-  if(corePrototype&&corePaired&&!coreMaintenance&&!coreOtaInProgress&&
-     !awaitingAck&&!mgWaiting&&!coreDutyWaitMs()&&
-     ((!lastAck&&now>60000)||(lastAck&&now-lastAck>60000)||coreRxRecoveryNeeded)&&
-     now-lastRadioProbeMs>15000){
-    lastRadioProbeMs=now;
-    if(coreRecoverRadio(onRadioReceive,"TX without ACK")){
-      sessionId=0;pending=false;awaitingAck=false;helloNonce=random64();if(!helloNonce)helloNonce=1;
-      nextSend=now;helloBackoff=2000;recordEvent("session_recovery");
-    }
-  }
+  if(!coreMaintenance&&(!coreRadioReady||coreRxRecoveryNeeded))coreRecoverRadio(onRadioReceive,"TX driver error");
   if(!coreMaintenance&&now-lastBattery>=30000){lastBattery=now;readBattery();}
   if(recording&&now-lastRecordSnapshot>=1000){lastRecordSnapshot=now;recordEvent("sample");}
   if(now-lastScreen>=1000){lastScreen=now;coreQuality=rain::quality(lastRssi,lastSnr,linkOk(),ackedStates,sentStates);
@@ -398,6 +397,7 @@ void loop() {
   delay(1);
 }
 
+void receiverConfigResult(bool success,const String &message){configPending=false;commandResult=success?String("Confirmada"):message;recordEvent(success?"receiver_config_confirmed":"receiver_command_failed");}
 uint32_t managementSensorRevision(){return sensorInput.revision;}
 uint64_t managementSession(){return sessionId;}
 void managementRxAction(){queueState();}
@@ -411,4 +411,4 @@ bool applyOperational(const Operational &op){
   return ok;
 }
 
-bool managementCanSend(){return !awaitingAck&&!pending&&!coreMaintenance;}
+bool managementCanSend(){return coreRadioReady&&!awaitingAck&&!pending&&!stateQueue.count&&!coreMaintenance;}

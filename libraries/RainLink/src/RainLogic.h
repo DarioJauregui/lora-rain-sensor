@@ -117,30 +117,63 @@ struct Pulse {
   }
 };
 
-// Rolling hour; retained in RTC RAM by the caller. Never overwrite recent airtime.
+// Minute buckets retain each emission for at least one full hour; no packet-count ceiling.
 struct Airtime {
-  struct Entry { uint64_t at; uint32_t ms; } entries[256]{};
-  uint16_t head = 0, count = 0;
-  uint32_t used = 0;
-  void expire(uint64_t now) {
-    while (count && now >= entries[head].at && now - entries[head].at >= 3600000ULL) {
-      used -= entries[head].ms; head = (head + 1) % 256; --count;
+  struct Bucket { uint64_t minute=0; uint32_t ms=0; } buckets[61]{};
+  uint32_t used=0;
+  void expire(uint64_t now){
+    const uint64_t minute=now/60000;
+    used=0;
+    for(auto &b:buckets){if(b.ms && minute>=b.minute && minute-b.minute>60)b.ms=0;used+=b.ms;}
+  }
+  uint64_t wait(uint64_t now,uint32_t cost,uint32_t limit=30000){
+    expire(now);if(cost>limit)return 3660000;
+    if(used+cost<=limit)return 0;
+    uint64_t first=UINT64_MAX;
+    for(const auto &candidate:buckets){
+      if(!candidate.ms)continue;
+      uint32_t remaining=used;
+      for(const auto &b:buckets)if(b.ms&&b.minute<=candidate.minute)remaining-=b.ms;
+      const uint64_t deadline=(candidate.minute+61)*60000;
+      if(remaining+cost<=limit&&deadline>now&&deadline-now<first)first=deadline-now;
     }
+    return first==UINT64_MAX?3660000:first;
   }
-  uint64_t wait(uint64_t now, uint32_t cost, uint32_t limit=30000) {
-    expire(now);
-    if (cost > limit) return 3600000;
-    int64_t available = (int64_t)limit - (int64_t)used;
-    if (count < 256 && available >= cost) return 0;
-    for (uint16_t i = 0; i < count; ++i) {
-      const auto &e = entries[(head + i) % 256]; available += e.ms;
-      if (available >= cost) return e.at + 3600000ULL > now ? e.at + 3600000ULL - now : 0;
-    }
-    return 3600000;
+  bool spend(uint64_t now,uint32_t cost,uint32_t limit=30000){
+    if(wait(now,cost,limit))return false;
+    auto &b=buckets[(now/60000)%61];b.minute=now/60000;b.ms+=cost;used+=cost;return true;
   }
-  bool spend(uint64_t now, uint32_t cost, uint32_t limit=30000) {
-    if (wait(now, cost, limit)) return false;
-    entries[(head + count) % 256] = {now, cost}; ++count; used += cost; return true;
+};
+
+struct RelayControl {
+  bool enabled=true,follow=true,haveState=false,wet=false,coil=false,test=false,testCoil=false;
+  uint8_t loss=HOLD_OUTPUT;
+  uint64_t lastState=0,lossMs=60000,testUntil=0,changedAt=0;
+  Pulse pulse;
+  void observe(bool next,bool event,uint64_t now){
+    haveState=true;wet=next;lastState=now;
+    pulse.observe(next,event,now);tick(now);
   }
+  void tick(uint64_t now,bool maintenance=false){
+    if(test&&now>=testUntil)test=false;
+    const bool lost=!haveState||now-lastState>lossMs;
+    pulse.tick(now,!lost);
+    bool next=coil;
+    if(maintenance)next=false;
+    else if(test)next=testCoil;
+    else if(!enabled||!haveState)next=false;
+    else if(lost){if(loss!=HOLD_OUTPUT)next=loss==FORCE_ACTIVE;}
+    else next=follow?wet:pulse.active;
+    if(next!=coil)changedAt=now;
+    coil=next;
+  }
+  void localTest(bool on,uint64_t now){test=true;testCoil=on;testUntil=now+2000;tick(now);}
+  bool contactClosed() const {return !coil;}
+};
+
+template<typename T,size_t N> struct Queue {
+  T values[N]{};size_t head=0,count=0;
+  bool push(const T &v){if(count==N)return false;values[(head+count)%N]=v;++count;return true;}
+  bool pop(T &v){if(!count)return false;v=values[head];head=(head+1)%N;--count;return true;}
 };
 }

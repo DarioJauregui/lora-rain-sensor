@@ -1,13 +1,14 @@
-# LoraRainSensor 1.2.4-prototype
+# LoraRainSensor 1.3.0-prototype
 
-Para Heltec WiFi LoRa 32 V3 · **Protocolo 4**. Instalar ambos `.bin` antes de comprobar el enlace.
+Actualizar ambos nodos. Nuevo protocolo 5 y canal España/UE **869,525 MHz**, 10 dBm. Se conservan la clave LoRa y acceso Wi-Fi.
 
-**Enlace:** perfil Prototipo despierto sin suspensión; estados del sensor prioritarios sobre administración, reintentos más rápidos, búsqueda HELLO de 2–30 s y recepción de ACK/desafíos diferidos en RX. Presupuesto conservador de 30 s/h por dispositivo, con 6 s/h como máximo de tráfico administrativo; se respeta el tiempo de emisión permitido.
+- Receptor para **GPIO5 → PN2222 → IN activo LOW**, contacto **COM-NC**. No usar el antiguo perfil de conexión directa LOW.
+- Seguimiento directo habilitado: MOJADO energiza bobina y abre NC; SECO la desenergiza y cierra NC. **Rel ON = NC cerrado esperado**, sin realimentación física.
+- Sin ARMAR ni restauración pendiente. Prueba local de dos segundos independiente de LoRa; pulso configurable opcional.
+- Estados/ACK prioritarios, paquetes compactos, FIFO de cambios, aceptación de ACK tardío y resincronización rápida tras reinicio o pérdida de sesión. Sin reiniciar el ESP32 para recuperar cobertura.
+- Historial de radio sin cupo de paquetes y administración con presupuesto separado; informes cada cinco segundos por defecto.
+- CSV circular en ambos equipos, recuperación de almacenamiento mediante diálogo y resultados junto a cada control. HTTP 202 sigue pendiente hasta respuesta real.
 
-**Relé:** un único `LoraRainSensor-Receptor.bin` con GPIO5/GPIO2, contacto NO/NC, disparo de entrada IN activo en LOW/HIGH y actuación Energizar/Desenergizar configurables en el portal. Por defecto GPIO5, IN activo LOW en una instalación nueva. No se cambian ajustes de cableado mientras el control está habilitado.
+Las dos imágenes son aplicaciones OTA para Heltec V3 y particiones de 8 MB. No son imágenes completas de flash. La primera actualización inicia el perfil Prototipo y el nuevo receptor en seguimiento; los ajustes posteriores persisten. No formatear LittleFS sin descargar primero los datos que se quieran conservar.
 
-**Telemetría:** ACK diferidos, fallos al rearmar radio, calidad/antigüedad del enlace, polaridad IN y tensión lógica GPIO. Los registros locales y opciones anteriores se conservan.
-
-**Limitación física:** el GPIO del ESP32-S3 es de 3,3 V. Un módulo de relé alimentado a 5 V puede requerir una etapa de adaptación de nivel, especialmente si su entrada activa LOW permanece activada con 3,3 V. No conectar 5 V al GPIO. Probar siempre sin carga.
-
-Los binarios son aplicaciones OTA, mantienen NVS/LittleFS y no incluyen claves privadas. Actualizar TX y RX al protocolo 4; las claves locales se conservan. Las pruebas automáticas no sustituyen las pruebas de alcance ni de relé físico.
+Pruebas automatizadas con adaptadores de radio, GPIO, NVS y filesystem; validación física de radio, flash, relé, OTA y consumo pendiente. Procedimiento en docs/VALIDATION.md.

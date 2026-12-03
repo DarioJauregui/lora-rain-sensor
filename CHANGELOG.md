@@ -1,5 +1,15 @@
 # Historial
 
+## 1.3.0-prototype
+
+- Reconstrucción para GPIO5 → PN2222, IN LOW y COM-NC; seguimiento directo habilitado, pulso opcional y prueba local sin armado. Rel ON pasa a significar NC cerrado esperado.
+- Protocolo 5 compacto: ACK tardíos, FIFO de estados, RESYNC tras reinicio y recuperación sin resets continuos.
+- Perfil España/UE autorizado: 869,525 MHz, 10 dBm e informes de 5 s. Presupuestos independientes total/administración sin cupo de paquetes.
+- Registros pequeños circulares en ambas placas, inicialización visual y errores de almacenamiento explícitos.
+- Resultados junto a controles, confirmación real LoRa y configuración persistente.
+- Pruebas de funciones reales TX/RX, dos horas virtuales, GPIO/NC, paquetes autenticados y CSV.
+
+
 ## 1.2.4-prototype
 
 - Enlace LoRa con estados prioritarios, ACK/desafíos RX diferidos y reintentos/sesiones recuperados con mayor rapidez.
