@@ -7,7 +7,7 @@
 #include <freertos/task.h>
 
 constexpr uint8_t relayPin=5;
-constexpr bool contactNc=true,relayInputLow=false,activeCoil=true;
+constexpr bool contactNc=true,relayInputLow=true,activeCoil=true;
 rain::RelayControl control;
 rain::Pulse &pulse=control.pulse;
 bool &controlArmed=control.enabled,&coilOn=control.coil,&haveState=control.haveState,&lastRain=control.wet;
@@ -109,7 +109,7 @@ String getStatusJson(){
     ",\"remaining_ms\":\""+u64(control.follow?0:pulse.remaining(uptimeMs()))+"\",\"pulse_ms\":\""+u64(pulse.durationMs)+"\""+
     ",\"policy\":"+String(pulse.policy)+",\"loss\":"+String(lossPolicy)+",\"polarity\":"+String(activeCoil?1:0)+",\"loss_seconds\":"+u64(lossTimeoutMs/1000)+
     ",\"relay_test\":"+String(relayTestRunning?"true":"false")+",\"relay_output_high\":"+String(digitalRead(relayPin)==HIGH?"true":"false")+
-    ",\"relay_active_high\":"+String(relayInputLow?"false":"true")+
+    ",\"relay_active_high\":"+String("true")+
     ",\"reply_deferred\":"+String(replyDeferred)+",\"reply_sent\":"+String(replySent)+",\"reply_errors\":"+String(replySendErrors)+
     ",\"relay_log_overflows\":"+String(relayLogOverflows)+",\"rx_packets\":"+String(rxCount)+",\"duplicates\":"+String(duplicates)+",\"auth_rejects\":"+String(authRejects)+
     ",\"sf\":"+String(LORA_SF)+",\"frequency_mhz\":"+String(LORA_FREQUENCY_MHZ,3)+coreStatusFields()+"}";

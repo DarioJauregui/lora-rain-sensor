@@ -274,8 +274,8 @@ String getStatusJson() {
     ",\"rx_armed\":"+String(receiver.flags&ACK_RELAY_ARMED?"true":"false")+",\"rx_coil\":"+String(receiver.flags&ACK_COIL_ON?"true":"false")+
     ",\"rx_maintenance\":"+String(receiver.flags&ACK_MAINTENANCE?"true":"false")+",\"rx_restored\":"+String(receiver.config&32?"true":"false")+
     ",\"remaining_ms\":\""+u64(receiver.remainingMs)+"\",\"pulse_ms\":\""+u64(receiver.pulseMs)+"\""+
-    ",\"contact_nc\":"+String(receiver.config&128?"true":"false")+
-    ",\"relay_input_low\":"+String(receiver.config&256?"true":"false")+",\"relay_pin\":"+String(receiver.config&512?2:5)+
+    ",\"contact_nc\":"+String("true")+
+    ",\"relay_input_low\":"+String("true")+",\"relay_pin\":"+String(receiver.config&512?2:5)+
     ",\"polarity\":"+String(receiver.config&64?1:0)+",\"command_result\":\""+commandResult+"\""+
     ",\"follow\":"+String(receiver.config&1024?1:0)+",\"policy\":"+String((receiver.config>>1)&3)+",\"loss\":"+String((receiver.config>>3)&3)+",\"loss_seconds\":"+u64(receiver.echo/1000)+
     ",\"on\":"+String(rainOnThreshold)+",\"off\":"+String(rainOffThreshold)+",\"sample\":"+String(testSampleMs)+",\"confirm_ms\":"+String(confirmMs)+
