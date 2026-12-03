@@ -24,6 +24,7 @@ with tempfile.TemporaryDirectory() as temp:
     for name,source in [("tx",tx),("rx",rx)]:
         start=source.index("constexpr uint8_t")
         globals_text=source[start:source.index("void IRAM_ATTR onRadioReceive")]
+        if name=="rx":globals_text+="\n"+re.search(r"struct __attribute__\(\(packed\)\) ReceiverSettings.*?;\};",source).group(0)+"\n"
         (dest/(name+"_globals.h")).write_text(globals_text,encoding="utf-8")
     tx_names=["wetNow","saveEvent","loadSettings","queueState","latchRainEvent","updateSensor","saveSensorMode","applyManualSelection","processReceived","serviceRadio","getOperational","applyOperational"]
     rx_names=["setPhysicalCoil","applyControl","saveReceiver","loadSettings","configureReceiver","localRelayTest","configWord","scheduleReply","serviceReply","sendChallenge","sendAck","processReceived","getOperational"]

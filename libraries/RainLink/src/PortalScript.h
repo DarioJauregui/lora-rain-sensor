@@ -191,7 +191,7 @@ function paint(d){
   if($('relayLocalAge'))$('relayLocalAge').textContent='Desde hace '+timeSince(d.relay_state_age_ms);
   if($('relayElectricalState'))$('relayElectricalState').textContent=(d.relay_output_high?'HIGH':'LOW')+' · '+(d.rx_coil?'Energizada':'Desenergizada');
   if($('relayPinInfo'))$('relayPinInfo').textContent='GPIO5 · PN2222 · bobina '+(d.rx_coil?'energizada':'desenergizada')+' · NC '+(closed?'cerrado':'abierto')+' esperado';
-  if($('relayTestHelp'))$('relayTestHelp').textContent=d.relay_test?'Prueba local aplicada (2 s); después vuelve al automático':!d.rx_armed?'Salida automática deshabilitada':!d.rx_known?'Esperando el primer estado válido':d.follow?'Seguimiento directo activo':'Pulso temporizado';
+  if($('relayTestHelp'))$('relayTestHelp').textContent=d.relay_test?'Prueba local aplicada (2 s); después vuelve al automático':!d.rx_armed?'Salida automática deshabilitada':d.state_valid===false?'Esperando el primer estado válido':d.follow?'Seguimiento directo activo':'Pulso temporizado';
   if($('productionBanner'))$('productionBanner').hidden=local?!!d.prototype:!!d.remote_prototype;
   if($('prodWarning'))$('prodWarning').hidden=!!d.prototype;
   if($('productionModeWarning'))$('productionModeWarning').hidden=!!d.prototype;

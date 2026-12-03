@@ -13,6 +13,8 @@
 #include <mbedtls/gcm.h>
 #include <mbedtls/hkdf.h>
 #include <esp_ota_ops.h>
+#include <esp_partition.h>
+#include <esp_littlefs.h>
 #include <esp_system.h>
 #include <stddef.h>
 #include <atomic>
@@ -60,6 +62,7 @@ String coreApSsid;
 String coreApPassword;
 String coreCsrfToken;
 bool corePrototype = true;
+bool coreProfileMigrated=false;
 bool coreDisplayEnabled = true;
 std::atomic<bool> coreMaintenance{false};
 bool coreApActive = false;
@@ -101,6 +104,16 @@ void coreLogEvent(const char *event,int32_t value=0){
     coreLogSlot=next;f=LittleFS.open(coreLogPath(coreLogSlot),"w");if(!f)return;
   }
   if(f.print(row)!=row.length()){coreLogError="Error de escritura LittleFS";++coreLogFailures;}f.close();
+}
+void beforeStorageFormat();
+bool corePrepareLog(){
+  beforeStorageFormat();coreLogReady=false;LittleFS.end();
+  if(!esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_ANY,"spiffs")){
+    coreLogError="Falta la particion spiffs; OTA no modifica la tabla de particiones";++coreLogFailures;return false;
+  }
+  esp_err_t error=esp_littlefs_format("spiffs");
+  if(error!=ESP_OK){coreLogError="LittleFS: "+String(esp_err_to_name(error));++coreLogFailures;return false;}
+  coreInitLog();return coreLogReady;
 }
 size_t coreLogBytes(){if(!coreLogReady)return 0;size_t n=0;for(uint8_t i=0;i<2;++i){File f=LittleFS.open(coreLogPath(i),"r");if(f){n+=f.size();f.close();}}return n;}
 String corePairFingerprint(){
@@ -154,7 +167,7 @@ void coreLoadDevice() {
   Preferences p; p.begin("raindevice", true);
   p.getBytes("key",PAIR_KEY,32); corePaired=p.getBytesLength("key")==32;
   corePrototype=p.getBool("prototype",true); coreDisplayEnabled=p.getBool("display",true); p.end();
-  p.begin("raindevice",false);if(p.getUChar("simple",0)!=1){corePrototype=true;p.putBool("prototype",true);p.putUChar("simple",1);}p.end();
+  p.begin("raindevice",false);if(p.getUChar("simple",0)!=1){coreProfileMigrated=true;corePrototype=true;p.putBool("prototype",true);p.putUChar("simple",1);}p.end();
   struct Access {char ssid[33];char pass[64];} access{};
   p.begin("rainaccess",true);bool loaded=p.getBytes("access",&access,sizeof(access))==sizeof(access);p.end();
   if(loaded){access.ssid[32]=0;coreApSsid=access.ssid;}memset(&access,0,sizeof(access));
@@ -402,11 +415,8 @@ void coreConfigureWeb() {
   web.on("/logs/prepare",HTTP_POST,[](){
     if(!corePostAllowed())return;
     if(web.arg("confirm")!="1"){web.send(400,"text/plain","Confirma la inicializacion en el dialogo");return;}
-    coreLogReady=false;LittleFS.end();
-    LittleFS.begin(false,"/littlefs",10,"spiffs");
-    const bool ok=LittleFS.format();
-    LittleFS.end();if(ok)coreInitLog();
-    web.send(coreLogReady?200:500,"text/plain",coreLogReady?"Memoria preparada. Reiniciando":"Error al preparar memoria");
+    corePrepareLog();
+    web.send(coreLogReady?200:500,"text/plain",coreLogReady?"Memoria preparada. Reiniciando":coreLogError);
     if(coreLogReady)coreRebootAtMs=millis()+1500;
   });
   web.on("/time",HTTP_POST,[](){

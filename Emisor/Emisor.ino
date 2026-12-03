@@ -89,6 +89,7 @@ void recordEvent(const char *event) {
   if(recordFile.print(line)!=line.length()) {recordError="Error de escritura";recordFile.close();recording=false;return;}
   ++recordRows; recordFile.flush();
 }
+void beforeStorageFormat(){if(recording){recordFile.close();recording=false;}fsReady=false;}
 void beforeOta() {
   if(recording){recordEvent("record_stop_ota");recordFile.close();recording=false;}
   // Informative only: RX applies its configured link-loss policy if updates stop.
@@ -117,6 +118,7 @@ void loadSettings() {
   heartbeatMs=constrain(heartbeatMs,1000UL,86400000UL);confirmMs=constrain(confirmMs,0UL,60000UL);
   p.begin("rainop",true);Operational saved{};bool has=p.getBytes("settings",&saved,sizeof(saved))==sizeof(saved);p.end();
   if(has){testSampleMs=saved.sampleMs;confirmMs=saved.confirmMs;heartbeatMs=saved.heartbeatMs;sleepMs=saved.sleepMs;rainOnThreshold=saved.on;rainOffThreshold=saved.off;doWakeEnabled=saved.doWake;}
+  if(coreProfileMigrated){heartbeatMs=5000;p.begin("rainmode",false);p.putUInt("heartbeat",5);p.end();if(has){saved.heartbeatMs=5000;p.begin("rainop",false);p.putBytes("settings",&saved,sizeof(saved));p.end();}}
   p.begin("raininput",true);if(corePrototype){sensorInput.manual=false;uint8_t mode[2]{};if(p.getBytes("mode",mode,2)==2&&mode[0]<=1&&mode[1]<=1){sensorInput.manual=mode[0];sensorInput.value=mode[1];}}p.end();
   p.begin("rainevent",true);uint64_t state=p.getULong64("state",0);rainEvent.id=state>>1;rainEvent.pending=state&1;p.end();
 }
@@ -217,7 +219,7 @@ void configureRoleRoutes() {
     if(!corePostAllowed())return;if(!corePrototype){web.send(409,"text/plain","Solo en prototipo");return;}
     String value=web.arg("value");int command=value=="off"?0:value=="wet"?1:value=="dry"?2:value=="sensor"?3:-1;
     if(command<0){web.send(400,"text/plain","Orden invalida");return;}
-    if(!applyManualSelection(command)){web.send(409,"text/plain","Activa el modo Prototipo y desactiva el sensor antes de enviar MOJADO/SECO");return;}
+    if(!applyManualSelection(command)){web.send(409,"text/plain",manualFeedback);return;}
     web.send(202,"text/plain",sensorInput.manual?"Orden manual pendiente de ACK LoRa":"Sensor fisico habilitado");
   });
   web.on("/receiver",HTTP_POST,[](){
@@ -230,12 +232,10 @@ void configureRoleRoutes() {
     if(value!="on"&&value!="off"){web.send(400,"text/plain","Orden invalida");return;}
     ManagementData d{};d.kind=5;d.bytes[0]=value=="on";bool ok=managementQueue(d);
     web.send(ok?202:409,"text/plain",ok?"Prueba pendiente de confirmacion LoRa":"Operacion remota pendiente");});
-  web.on("/record/prepare",HTTP_POST,[](){
-    if(!corePostAllowed())return;
-    if(recording||fsReady||web.arg("confirm")!="BORRAR MEMORIA"){web.send(409,"text/plain","Memoria disponible, ocupada o confirmacion incorrecta");return;}
-    fsReady=LittleFS.format()&&LittleFS.begin(false);
-    if(fsReady){recordError="";recordStartIso="";recordRows=0;recordElapsed=0;}
-    web.send(fsReady?200:500,"text/plain",fsReady?"Memoria preparada":"No se pudo preparar la particion LittleFS");
+  web.on("/record/prepare",HTTP_POST,[](){if(!corePostAllowed())return;
+    if(web.arg("confirm")!="1"){web.send(400,"text/plain","Confirma inicializar el almacenamiento");return;}
+    fsReady=corePrepareLog();recordRows=0;recordElapsed=0;recordError=coreLogError;
+    web.send(fsReady?200:500,"text/plain",fsReady?"Memoria preparada":coreLogError);
   });
   web.on("/record/start",HTTP_POST,[](){
     if(!corePostAllowed())return;if(!fsReady||!corePrototype){web.send(409,"text/plain","Grabacion requiere memoria disponible y modo prototipo");return;}
@@ -290,7 +290,10 @@ void processReceived() {
   if(!readFrame(f)){++authRejects;radio.startReceive();recordEvent("invalid_frame");return;}
   if(managementProcess(f)){radio.startReceive();return;}
   if(f.sender!=RX_ID){radio.startReceive();return;}
-  if(f.type==FRAME_CHALLENGE&&f.session&&f.echo==helloNonce){
+  if(f.type==FRAME_RESYNC&&pending&&f.ackSeq==pendingFrame.seq&&f.echo==senderBoot){
+    sessionId=0;helloNonce=random64();if(!helloNonce)helloNonce=1;awaitingAck=false;attempts=0;
+    helloBackoff=2000;nextSend=uptimeMs()+50;recordEvent("peer_session_reset");
+  }else if(f.type==FRAME_CHALLENGE&&f.session&&f.echo==helloNonce){
     if(sessionId!=f.session){sessionId=f.session;awaitingAck=false;attempts=0;if(!pending)queueState();nextSend=uptimeMs();recordEvent("session_ready");}
   }else if(f.type==FRAME_ACK&&sessionId&&f.session==sessionId&&f.ackSeq==pendingFrame.seq&&pending&&attempts>0){
     lastRssi=radio.getRSSI();lastSnr=radio.getSNR();remoteRssi=f.peerRssi10/10.0f;remoteSnr=f.peerSnr10/10.0f;

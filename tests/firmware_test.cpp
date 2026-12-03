@@ -5,7 +5,7 @@ bool radioAvailable=true,dropAck=false,delayAck=false;
 RainFrame delayed{};
 #define NODE_COMMON(isTx) \
  struct Preferences:MemoryPreferences{Preferences():MemoryPreferences(isTx?"TX":"RX"){} }; \
- bool corePrototype=true,coreDisplayEnabled=true,coreMaintenance=false,corePaired=true,coreRadioReady=true; \
+ bool coreProfileMigrated=false,corePrototype=true,coreDisplayEnabled=true,coreMaintenance=false,corePaired=true,coreRadioReady=true; \
  uint32_t coreTxCount=0,coreTxErrors=0;uint64_t coreLastSentMs=0;Device ESP;Radio radio; \
  String coreRole=isTx?"TX":"RX",coreApSsid=isTx?"test-TX":"test-RX"; \
  RainFrame coreManagementReply{};bool coreManagementReplyPending=false; \
@@ -90,7 +90,7 @@ int main(){
   assert(tx::pending);radioAvailable=true;step(10000);assert(rx::coilOn&&!tx::pending);
   // A receiver reboot loses its session, not the sender's pending state.
   rx::sessionReady=false;rx::haveState=false;rx::control.tick(clockMs);rx::setPhysicalCoil(false);
-  assert(tx::applyManualSelection(rain::MANUAL_DRY));step(20000);assert(!rx::coilOn&&!tx::pending&&tx::sessionId);
+  assert(tx::applyManualSelection(rain::MANUAL_DRY));step(2000);assert(!rx::coilOn&&!tx::pending&&tx::sessionId);
   // Remote manual command: execute real management dispatcher on both nodes.
   ManagementData command{};command.kind=4;command.bytes[0]=rain::MANUAL_WET;
   assert(rx::managementQueue(command));step(2500);assert(!rx::mgWaiting&&rx::mgState=="Aplicada"&&rx::coilOn);

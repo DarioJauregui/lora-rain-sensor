@@ -15,7 +15,7 @@ uint8_t &lossPolicy=control.loss;
 uint64_t &lossTimeoutMs=control.lossMs,&lastFresh=control.lastState,&relayStateSinceMs=control.changedAt;
 bool simulated=false,sessionReady=false,commsLost=true,relayTestRunning=false;
 bool lastPhysicalCoil=false,loggedLinkLost=true,loggedRelayActive=true;
-uint64_t lastRadioProbeMs=0,wetStateSinceMs=0,receiverSession=0,senderNonce=0;
+uint64_t lastResyncMs=0,lastRadioProbeMs=0,wetStateSinceMs=0,receiverSession=0,senderNonce=0;
 uint32_t ownBoot=0,senderBoot=0,ownSeq=0,highestSeq=0,lastEvent=0,peerHeartbeatMs=5000;
 uint32_t rxCount=0,duplicates=0,authRejects=0;
 uint16_t lastAO=0,lastBatteryMv=0;
@@ -36,6 +36,7 @@ void controlTask(void *){for(;;){{ControlGuard lock;applyControl();}vTaskDelay(1
 bool relayActive(){return !coilOn;} // Rel ON = expected COM-NC continuity, without feedback.
 bool rxLinkOk(){return haveState&&uptimeMs()-lastFresh<(uint64_t)peerHeartbeatMs*3+10000;}
 struct __attribute__((packed)) ReceiverSettings {uint32_t magic;uint64_t duration,timeout;uint8_t policy,loss,enabled,follow;};
+bool saveReceiver(const ReceiverSettings &settings);
 bool saveReceiver(const ReceiverSettings &settings){Preferences p;if(!p.begin("rainrx3",false))return false;bool ok=p.putBytes("settings",&settings,sizeof(settings))==sizeof(settings);p.end();return ok;}
 void loadSettings(){
   ReceiverSettings s{};Preferences p;if(!p.begin("rainrx3",true))return;
@@ -57,6 +58,7 @@ bool localRelayTest(bool on){
   {ControlGuard lock;control.localTest(on,uptimeMs());applyControl();}
   recordEvent(on?"relay_test_coil_on":"relay_test_coil_off");return true;
 }
+void beforeStorageFormat(){}
 void beforeOta(){ControlGuard lock;control.tick(uptimeMs(),true);setPhysicalCoil(false);recordEvent("maintenance_latched");}
 String roleControlsHtml(){
   return "<section><h2>Relé · COM-NC</h2><div class='grid'>"
@@ -78,7 +80,7 @@ void configureRoleRoutes(){
 uint32_t configWord(){return (controlArmed?1:0)|(pulse.policy<<1)|(lossPolicy<<3)|64|128|(control.follow?1024:0);}
 String getStatusJson(){
   ControlGuard lock;
-  return "{\"role\":\"RX\",\"version\":\""+String(FW_VERSION)+"\",\"wet\":"+String(lastRain?"true":"false")+
+  return "{\"state_valid\":"+String(haveState?"true":"false")+",\"role\":\"RX\",\"version\":\""+String(FW_VERSION)+"\",\"wet\":"+String(lastRain?"true":"false")+
     ",\"simulated\":"+String(simulated?"true":"false")+",\"wet_state_age_ms\":\""+u64(wetStateSinceMs?uptimeMs()-wetStateSinceMs:0)+"\""+
     ",\"relay_state_age_ms\":\""+u64(relayStateSinceMs?uptimeMs()-relayStateSinceMs:0)+"\""+",\"relay_pin\":"+String(relayPin)+",\"ao\":"+String(lastAO)+",\"battery_mv\":"+String(lastBatteryMv)+
     ",\"link_ok\":"+String(rxLinkOk()?"true":"false")+",\"comms_lost\":"+String(commsLost?"true":"false")+",\"peer_heartbeat_ms\":"+String(peerHeartbeatMs)+",\"ack_age_ms\":"+(haveState?u64(uptimeMs()-lastFresh):String("null"))+
@@ -130,7 +132,13 @@ void processReceived(){
     }
     sendChallenge();return;
   }
-  if(!sessionReady||f.boot!=senderBoot||f.session!=receiverSession){radio.startReceive();return;}
+  if(!sessionReady||f.boot!=senderBoot||f.session!=receiverSession){
+    if((f.type==FRAME_STATE||f.type==FRAME_CONFIG)&&(!lastResyncMs||uptimeMs()-lastResyncMs>=1000)){
+      auto request=newFrame(FRAME_RESYNC,RX_ID,ownBoot,++ownSeq,0);request.ackSeq=f.seq;request.echo=f.boot;
+      lastResyncMs=uptimeMs();scheduleReply(request);
+    }
+    radio.startReceive();return;
+  }
   if(f.seq<highestSeq){radio.startReceive();return;}
   if(f.seq==highestSeq&&highestSeq){++duplicates;sendAck(f.seq,f.type==FRAME_CONFIG);return;}
   if(f.type==FRAME_MAINT){highestSeq=f.seq;recordEvent("sender_maintenance");radio.startReceive();return;}

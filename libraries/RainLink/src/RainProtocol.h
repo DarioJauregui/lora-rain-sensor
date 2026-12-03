@@ -12,6 +12,7 @@ static const uint8_t FRAME_STATE = 3;
 static const uint8_t FRAME_ACK = 4;
 static const uint8_t FRAME_MAINT = 5;
 static const uint8_t FRAME_CONFIG = 6;
+static const uint8_t FRAME_RESYNC = 9;
 static const uint8_t ACK_COIL_ON = 0x04;
 static const uint8_t ACK_ACTIVE = 0x08;
 static const uint8_t ACK_MAINTENANCE = 0x10;
@@ -72,6 +73,7 @@ inline size_t encode(const RainFrame &f,uint8_t *out,size_t capacity){
     case FRAME_CHALLENGE:w.fixed(f.echo,8);break;
     case FRAME_STATE:w.byte(f.flags);w.byte(f.wet);w.fixed(f.ao,2);w.fixed(f.batteryMv,2);w.number(f.ackSeq);w.number(f.event);w.number(f.echo);break;
     case FRAME_ACK:w.byte(f.flags);w.byte(f.wet);w.number(f.ackSeq);w.number(f.event);w.number(f.config);w.number(f.pulseMs);w.number(f.remainingMs);w.number(f.echo);w.fixed((uint16_t)f.peerRssi10,2);w.fixed((uint16_t)f.peerSnr10,2);break;
+    case FRAME_RESYNC:w.number(f.ackSeq);w.number(f.echo);break;
     case FRAME_CONFIG:w.byte(f.flags);w.number(f.config);w.number(f.pulseMs);w.number(f.echo);break;
     case 7:case 8:w.number(f.event);w.raw(f.payload,sizeof(f.payload));break;
     default:return 0;
@@ -89,6 +91,7 @@ inline bool decode(const uint8_t *wire,size_t size,RainFrame &f){
     case FRAME_CHALLENGE:f.echo=r.fixed(8);break;
     case FRAME_STATE:f.flags=r.byte();f.wet=r.byte();f.ao=r.fixed(2);f.batteryMv=r.fixed(2);f.ackSeq=r.number32();f.event=r.number32();f.echo=r.number();break;
     case FRAME_ACK:f.flags=r.byte();f.wet=r.byte();f.ackSeq=r.number32();f.event=r.number32();f.config=r.number32();f.pulseMs=r.number();f.remainingMs=r.number();f.echo=r.number();f.peerRssi10=(int16_t)r.fixed(2);f.peerSnr10=(int16_t)r.fixed(2);break;
+    case FRAME_RESYNC:f.ackSeq=r.number32();f.echo=r.number();break;
     case FRAME_CONFIG:f.flags=r.byte();f.config=r.number32();f.pulseMs=r.number();f.echo=r.number();break;
     case 7:case 8:f.event=r.number32();r.raw(f.payload,sizeof(f.payload));break;
     default:return false;
